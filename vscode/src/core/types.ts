@@ -19,12 +19,17 @@ export interface ServiceProfile {
 
 // ==================== 配额数据 ====================
 
+/** 配额/历史数值单位；用于区分 GLM 积分、Token、百分比与调用次数。 */
+export type UsageUnit = 'tokens' | 'credits' | 'percent' | 'calls';
+
 export interface QuotaSlot {
 	label: string;
 	percent: number;
 	used?: number;
 	limit?: number;
 	resetsAt?: number;
+	/** 数值单位；未提供时按旧语义兼容处理。 */
+	unit?: UsageUnit;
 }
 
 export interface UsagePoint {
@@ -33,9 +38,10 @@ export interface UsagePoint {
 	calls?: number;
 	/**
 	 * 数值语义标记：'percent' = 0-100 百分比（主槽无绝对量时，如 GLM TOKENS_LIMIT），
-	 * 'tokens' = 绝对 Token 数。存量历史点无此字段（语义未知），读取时容忍、不回写迁移。
+	 * 'tokens' = 绝对 Token 数，'credits' = GLM 积分，'calls' = 工具调用次数。
+	 * 存量历史点无此字段（语义未知），读取时容忍、不回写迁移。
 	 */
-	kind?: 'percent' | 'tokens';
+	kind?: UsageUnit;
 }
 
 export interface ServiceData {
@@ -50,6 +56,8 @@ export interface ServiceData {
 	noKey?: boolean;
 	/** 保留上一次正常数据时的刷新错误；updatedAt 仍指向旧数据时间。 */
 	staleError?: string;
+	/** 服务返回成功但无可用配额窗口时的用户可读原因；不应当成错误卡。 */
+	emptyReason?: string;
 }
 
 /** 是否可作为新鲜配额样本写历史或触发预警；stale 卡片虽可见但不满足。 */

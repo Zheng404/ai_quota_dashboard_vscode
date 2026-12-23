@@ -158,6 +158,15 @@ function reconcileSettingsPanels(): void {
 	if (lastUpdateMessage) renderSettingsPanels(lastUpdateMessage.settings);
 }
 
+function autoloadGlmDayDetails(): void {
+	document.querySelectorAll<HTMLElement>('[data-glm-autoload-day="1"]').forEach(el => {
+		const serviceId = el.dataset.svcId;
+		if (serviceId) {
+			vscodeApi.postMessage({ command: 'requestDetailRange', data: { serviceId, range: 'day' } });
+		}
+	});
+}
+
 function handleUpdateData(message: UpdateDataMessage): void {
 	const settings = message.settings;
 	lastUpdateMessage = message;
@@ -175,6 +184,7 @@ function handleUpdateData(message: UpdateDataMessage): void {
 			: renderNoConfig();
 		applyRefreshingState();
 		restoreDashboardFocus(dashboardPanel, focusKey);
+		autoloadGlmDayDetails();
 	}
 
 	for (const id of previousRefreshingIds) {

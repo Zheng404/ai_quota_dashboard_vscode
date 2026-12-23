@@ -10,6 +10,7 @@ import { CacheManager } from './core/cache';
 import { AfkDetector } from './core/afk';
 import { resolveProvider, isValidServiceId, getDescriptor, getAllDescriptors } from './services/registry';
 import { mergeDetailRanges } from './services/glm/detailRanges';
+import { buildGlmHeaders, extractDomain, GLM_DEFAULT_ENDPOINT, useGlmResetCard } from './services/glm/provider';
 import { GlmDetailState, GlmServiceData, TimeRange } from './services/glm/types';
 import { SaveGlobalField, SaveGlobalResult } from './webview/types';
 
@@ -546,6 +547,47 @@ function registerDataCommands(ctx: vscode.ExtensionContext, bar: StatusBar) {
 				if (detailRequests.get(requestKey) === task) {
 					detailRequests.delete(requestKey);
 				}
+			}
+		})
+	);
+
+	// 手动使用 GLM 重置卡：必须来自卡片按钮，且经过模态二次确认；绝不自动调用。
+	ctx.subscriptions.push(
+		vscode.commands.registerCommand('aiQuotaDashboard.useGlmResetCard', async (data: unknown) => {
+			if (!data || typeof data !== 'object') { return; }
+			const d = data as { serviceId?: unknown; resetType?: unknown; recordId?: unknown; grantType?: unknown };
+			const serviceId = typeof d.serviceId === 'string' ? d.serviceId : '';
+			const resetType = d.resetType === 'WEEK' || d.resetType === 'FIVE_HOUR' ? d.resetType : undefined;
+			const recordId = typeof d.recordId === 'number' && Number.isFinite(d.recordId) ? d.recordId : undefined;
+			const grantType = typeof d.grantType === 'string' && d.grantType.trim() ? d.grantType.trim() : undefined;
+			if (!serviceId || !resetType || recordId === undefined) { return; }
+
+			const profile = config.loadProfiles().find(p => p.id === serviceId);
+			if (!profile || profile.kind !== 'glm') { return; }
+			const key = await config.getKey(serviceId);
+			if (!key) {
+				vscode.window.showWarningMessage('请先在设置中配置 GLM Coding Plan API Key');
+				return;
+			}
+
+			const label = resetType === 'WEEK' ? '每周' : '5小时';
+			const confirmed = await vscode.window.showWarningMessage(
+				`确定使用一张 ${label} 重置卡吗？recordId=${recordId}。使用后当前周期额度会立即重置，且不可撤销。`,
+				{ modal: true },
+				'确认使用',
+			);
+			if (confirmed !== '确认使用') { return; }
+
+			try {
+				const base = extractDomain(profile.endpoint ?? GLM_DEFAULT_ENDPOINT);
+				const message = await useGlmResetCard(base, buildGlmHeaders(key), { resetType, recordId, grantType }, { log });
+				vscode.window.showInformationMessage(message);
+				cache.clear();
+				await pullService(serviceId, bar, ctx);
+			} catch (e) {
+				const message = e instanceof Error ? e.message : String(e);
+				logError('使用 GLM 重置卡失败', e);
+				vscode.window.showErrorMessage(`使用 GLM 重置卡失败：${message}`);
 			}
 		})
 	);

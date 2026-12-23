@@ -4,6 +4,33 @@
 
 ## [Unreleased]
 
+### 新增 (Added)
+
+- **GLM 新版积分制兼容**：识别 `CREDIT_LIMIT` 5小时/每周窗口，保留旧 `TOKENS_LIMIT` 与 `TIME_LIMIT` 路径；`planName/plan/plan_type/packageName` 作为套餐名 fallback，默认个人路径无 limits 时自动重试 `type=1` 并记忆命中结果。
+- **GLM 附加权益**：读取重置卡库存、加油包余额、生效中加油包订单，卡片与状态栏显示 5小时/每周重置卡、加油包余额/最近到期，并对 7 天内到期项给出临期提醒；重置卡只读展示，不自动调用 use。
+- **GLM credit-usage 详情**：V3 积分制优先探测 `/api/monitor/credit-usage/usage-detail?usageType=MODEL/MCP`，展示积分趋势、Cache 命中率、日均积分；失败时短时负缓存并回落旧 `model-usage/tool-usage`。
+- **GLM 峰谷提示**：按 Asia/Shanghai 显示高峰/非高峰状态，非高峰提示 0.5x 积分抵扣。
+
+### 变更 (Changed)
+
+- **GLM 单位语义**：`QuotaSlot.unit` / `UsagePoint.kind` 支持 `tokens/credits/percent/calls`，GLM 积分历史不再落入 Token 语义；侧边栏与状态栏用量带单位展示。
+- **GLM 请求减负**：附加权益接口 5s 短超时；仅检测到加油包时拉取 orders；type=1 与 credit-usage 失败结果做进程内缓存，避免重复探测。
+- **GLM 用量时区**：monitor 请求边界与 `x_time` 固定按 Asia/Shanghai 解析，避免非东八区用户当日/近7天错位。
+- **GLM 设置帮助**：更新 Coding Plan 套餐 Key 获取提示，并打开帮助按钮。
+
+### 修复 (Fixed)
+
+- **GLM 空额度诊断**：标准 Key/无套餐/空窗口不再显示为 0%，而是给出可操作低强调提示；状态栏在无配额段时显示 `-` 并保留 tooltip。
+- **GLM 可选组织上下文**：新增 `aiQuotaDashboard.glmOrganizationId` / `glmProjectId`，仅在两者都填写时附加 `Bigmodel-Organization/Bigmodel-Project` 头，供 `type=1` 仍空数据的新组织账号手动配置。
+- **GLM 用量估算**：credit-usage 详情展示 Cache 命中率、日均积分，并按“每周剩余积分 ÷ 日均积分”给出周额度预计可用天数；卡片和状态栏同步显示。
+- **GLM 首屏详情懒加载**：主刷新只取配额/订阅/附加权益，当日与范围详情由详情面板按需请求，避免详情接口拖慢首屏。
+- **GLM 手动使用重置卡**：可用重置卡显示“使用”按钮；点击后需经 VSCode 模态二次确认才调用 `customer-package-reset/use`，成功后自动刷新该服务，绝不自动用卡。
+
+### 修复 (Fixed)
+
+- **GLM MCP credit 序列口径**：`usageType=MCP` 的 `creditsUsage` 聚合序列不再被误映射为 `mcpCallCount` 次数序列，工具积分图表按积分序列渲染。
+- **GLM 旧套餐探测减负**：`TOKENS_LIMIT` 套餐短时禁用 credit-usage 探测；monitor 频率限制业务码归一化为“请求频率过高，请稍后重试”。
+
 ## [2.0.1] - 2026-11-17
 
 ### 修复 (Fixed)

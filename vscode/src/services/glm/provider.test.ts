@@ -6,11 +6,16 @@ import {
 	sanitizeTimestamp,
 	parseLimits,
 	parseSubscription,
+	parseResetCards,
+	parseCreditsPackBalance,
+	parseCreditsPackOrders,
+	parseSubscriptionInfo,
 	parseModelUsage,
 	glmDetailProvider,
 	glmProvider,
 } from './provider';
 import { getJson } from '../../core/fetch';
+import { settingsStore } from '../../test/mocks/vscode';
 import { GlmServiceData } from './types';
 
 // mock HTTP 客户端，验证四个独立请求的编排（不发真实请求）
@@ -83,6 +88,21 @@ describe('buildTimeRangeQuery', () => {
 		const qs7 = buildTimeRangeQuery(7);
 		expect(qs1).not.toBe(qs7);
 	});
+
+	it('builds day boundaries in fixed Asia/Shanghai timezone', () => {
+		// 2026-12-22 16:00:00Z = 2026-12-23 00:00:00 +08:00
+		const now = Date.UTC(2026, 11, 22, 16, 0, 0);
+		const qs = buildTimeRangeQuery(1, now);
+		expect(qs).toContain(`startTime=${encodeURIComponent('2026-12-23 00:00:00')}`);
+		expect(qs).toContain(`endTime=${encodeURIComponent('2026-12-23 23:59:59')}`);
+	});
+
+	it('builds week boundaries in fixed Asia/Shanghai timezone', () => {
+		const now = Date.UTC(2026, 11, 22, 16, 0, 0);
+		const qs = buildTimeRangeQuery(7, now);
+		expect(qs).toContain(`startTime=${encodeURIComponent('2026-12-17 00:00:00')}`);
+		expect(qs).toContain(`endTime=${encodeURIComponent('2026-12-23 23:59:59')}`);
+	});
 });
 
 describe('parseLimits', () => {
@@ -109,15 +129,15 @@ describe('parseLimits', () => {
 			level: 'pro',
 			slots: [
 				{
-					label: '每5小时额度', percent: 40, used: undefined, limit: undefined,
+					label: '每5小时额度', percent: 40, used: undefined, limit: undefined, unit: 'tokens',
 					resetsAt: 1789701300000,
 				},
 				{
-					label: '每周额度', percent: 60, used: undefined, limit: undefined,
+					label: '每周额度', percent: 60, used: undefined, limit: undefined, unit: 'tokens',
 					resetsAt: 1789701400000,
 				},
 				{
-					label: 'MCP 每月额度', percent: 25, used: 30, limit: 120,
+					label: 'MCP 每月额度', percent: 25, used: 30, limit: 120, unit: 'calls',
 					resetsAt: 1789701500000,
 				},
 			],
@@ -135,6 +155,103 @@ describe('parseLimits', () => {
 		});
 
 		expect(result.slots.map(slot => slot.percent)).toStrictEqual([100, 0, 0, 0]);
+	});
+	it('parses current credit limits with absolute counters and planName fallback', () => {
+		const result = parseLimits({
+			planName: 'GLM Coding Pro',
+			limits: [
+				{
+					type: 'CREDIT_LIMIT', unit: 3, number: 5, percentage: 42,
+					currentValue: 5040, usage: 12000, remaining: 6960,
+					nextResetTime: 1758000000000,
+				},
+				{
+					type: 'CREDIT_LIMIT', unit: 6, number: 1, percentage: 13,
+					currentValue: 7800, usage: 60000, remaining: 52200,
+					nextResetTime: 1758400000000,
+				},
+				{
+					type: 'TIME_LIMIT', unit: 5, number: 1, percentage: 5,
+					currentValue: 25, usage: 500, remaining: 475,
+					nextResetTime: 1758600000000,
+				},
+			],
+		});
+
+		expect(result).toStrictEqual({
+			level: 'GLM Coding Pro',
+			slots: [
+				{
+					label: '每5小时积分', percent: 42, used: 5040, limit: 12000, unit: 'credits',
+					resetsAt: 1758000000000,
+				},
+				{
+					label: '每周积分', percent: 13, used: 7800, limit: 60000, unit: 'credits',
+					resetsAt: 1758400000000,
+				},
+				{
+					label: 'MCP 每月额度', percent: 5, used: 25, limit: 500, unit: 'calls',
+					resetsAt: 1758600000000,
+				},
+			],
+		});
+	});
+
+	it('keeps level authoritative and only falls back to alternate plan fields', () => {
+		expect(parseLimits({ level: 'pro', planName: 'GLM Coding Pro', limits: [] }).level).toBe('pro');
+		expect(parseLimits({ plan: 'GLM Coding Max', limits: [] }).level).toBe('GLM Coding Max');
+		expect(parseLimits({ plan_type: 'lite', limits: [] }).level).toBe('lite');
+		expect(parseLimits({ packageName: 'GLM Coding Lite', limits: [] }).level).toBe('GLM Coding Lite');
+	});
+
+	it('computes missing percentage from counters and clamps overflow', () => {
+		const result = parseLimits({
+			limits: [
+				{
+					type: 'CREDIT_LIMIT', unit: 3, number: 5,
+					currentValue: 1, usage: 4, nextResetTime: 1758000000000,
+				},
+				{
+					type: 'CREDIT_LIMIT', unit: 6, number: 1, percentage: 120,
+					currentValue: 700, usage: 600, nextResetTime: 1758400000000,
+				},
+			],
+		});
+
+		expect(result.slots.map(slot => slot.percent)).toStrictEqual([25, 100]);
+		expect(result.slots[0]).toMatchObject({ used: 1, limit: 4 });
+		expect(result.slots[1]).toMatchObject({ used: 700, limit: 600 });
+	});
+
+	it('skips unknown limit types without discarding recognized credit windows', () => {
+		const result = parseLimits({
+			limits: [
+				{
+					type: 'UNKNOWN_LIMIT', unit: 3, number: 5, percentage: 99,
+					nextResetTime: 1758000000000,
+				},
+				{
+					type: 'CREDIT_LIMIT', unit: 3, number: 5, percentage: 10,
+					nextResetTime: 1758100000000,
+				},
+			],
+		});
+
+		expect(result.slots).toHaveLength(1);
+		expect(result.slots[0]).toMatchObject({ label: '每5小时积分', percent: 10 });
+	});
+
+	it('keeps unknown credit window units visible with a generic label', () => {
+		const result = parseLimits({
+			limits: [
+				{
+					type: 'CREDIT_LIMIT', unit: 4, number: 2, percentage: 5,
+					currentValue: 1, usage: 20, nextResetTime: 1758000000000,
+				},
+			],
+		});
+
+		expect(result.slots[0]).toMatchObject({ label: '积分额度', percent: 5, used: 1, limit: 20 });
 	});
 });
 
@@ -157,6 +274,139 @@ describe('parseSubscription', () => {
 		});
 
 		expect(nextRenewTime).toBe('2026-12-01T00:00:00.000Z');
+	});
+
+	it('returns undefined for malformed non-array subscription data', () => {
+		expect(parseSubscription({
+			code: 200,
+			msg: 'ok',
+			success: true,
+			data: {} as unknown as [],
+		})).toBeUndefined();
+	});
+});
+
+describe('parseSubscriptionInfo', () => {
+	it('keeps productName and status for the current subscription', () => {
+		expect(parseSubscriptionInfo({
+			code: 200,
+			msg: 'ok',
+			success: true,
+			data: [
+				{ id: 'old', productName: 'GLM Coding Lite', status: 'EXPIRED', inCurrentPeriod: false, nextRenewTime: '2026-01-01T00:00:00.000Z' },
+				{ id: 'cur', productName: 'GLM Coding Pro', status: 'VALID', inCurrentPeriod: true, nextRenewTime: '2026-12-01T00:00:00.000Z' },
+			],
+		})).toStrictEqual({
+			productName: 'GLM Coding Pro',
+			status: 'VALID',
+			nextRenewTime: '2026-12-01T00:00:00.000Z',
+		});
+	});
+});
+
+describe('parseCreditsPackOrders', () => {
+	it('maps active pack orders without requiring optional fields', () => {
+		expect(parseCreditsPackOrders({
+			code: 200,
+			msg: 'ok',
+			success: true,
+			data: [
+				{
+					orderId: 'order-1',
+					productName: '30k credits pack',
+					totalQuota: 30000,
+					usedQuota: 21600,
+					effectiveTime: '2026-09-02 10:12:00',
+					expireTime: '2026-11-02 10:12:00',
+					inUse: true,
+					refundable: false,
+				},
+			],
+		})).toStrictEqual([
+			{
+				orderId: 'order-1',
+				productName: '30k credits pack',
+				totalQuota: 30000,
+				usedQuota: 21600,
+				effectiveTime: '2026-09-02 10:12:00',
+				expireTime: '2026-11-02 10:12:00',
+				inUse: true,
+				refundable: false,
+			},
+		]);
+	});
+});
+
+describe('parseResetCards', () => {
+	it('counts available reset cards and keeps nearest expiry strings', () => {
+		expect(parseResetCards({
+			code: 200,
+			msg: 'ok',
+			success: true,
+			data: {
+				lastFiveHourResetTime: '2026-09-11 06:02:16',
+				fiveHourResets: [
+					{ recordId: 1, expireTime: '2026-10-18 23:59:59', available: false },
+					{ recordId: 2, expireTime: '2026-11-07 23:59:59', available: true },
+					{ recordId: 3, expireTime: '2026-11-08 23:59:59', available: true },
+				],
+				weekResets: [
+					{ recordId: 4, expireTime: '2026-11-07 23:59:59', available: true },
+				],
+			},
+		})).toStrictEqual({
+			fiveHourAvailable: 2,
+			weekAvailable: 1,
+			fiveHourCards: [
+				{ recordId: 2, expireTime: '2026-11-07 23:59:59', grantType: undefined },
+				{ recordId: 3, expireTime: '2026-11-08 23:59:59', grantType: undefined },
+			],
+			weekCards: [
+				{ recordId: 4, expireTime: '2026-11-07 23:59:59', grantType: undefined },
+			],
+			fiveHourNearestExpiry: '2026-11-07 23:59:59',
+			weekNearestExpiry: '2026-11-07 23:59:59',
+			lastFiveHourResetTime: '2026-09-11 06:02:16',
+			lastWeekResetTime: undefined,
+		});
+	});
+
+	it('returns undefined for unavailable reset-card endpoint responses', () => {
+		expect(parseResetCards({ code: 500, msg: 'x', success: false, data: {} })).toBeUndefined();
+		expect(parseResetCards({ code: 200, msg: 'ok', success: true })).toBeUndefined();
+	});
+});
+
+describe('parseCreditsPackBalance', () => {
+	it('reads remaining pack balance and nearest expiry', () => {
+		expect(parseCreditsPackBalance({
+			code: 200,
+			msg: 'ok',
+			success: true,
+			data: {
+				remainingPercent: 14,
+				totalBalance: 8400,
+				totalMagnitude: 60000,
+				packageCount: 1,
+				unusedPackCount: 1,
+				nearestExpireTime: 1759900000000,
+			},
+		})).toStrictEqual({
+			remaining: 8400,
+			total: 60000,
+			packs: 1,
+			unusedPacks: 1,
+			nearestExpireTime: 1759900000000,
+		});
+	});
+
+	it('treats zero packs as a valid empty balance', () => {
+		expect(parseCreditsPackBalance({
+			code: 200,
+			msg: 'ok',
+			success: true,
+			data: { totalBalance: 0, packageCount: 0, unusedPackCount: 0 },
+		})).toStrictEqual({ remaining: 0, total: undefined, packs: 0, unusedPacks: 0, nearestExpireTime: undefined });
 	});
 });
 
@@ -189,17 +439,46 @@ describe('parseModelUsage', () => {
 			xTime: [firstTime, 'not-a-date', lastTime],
 		});
 	});
+
+	it('parses GLM yyyy-MM-dd HH:mm:ss labels as Asia/Shanghai time', () => {
+		const label = '2026-12-23 00:00:00';
+		const result = parseModelUsage({
+			x_time: [label],
+			modelCallCount: [3],
+			tokensUsage: [7],
+			totalUsage: { totalModelCallCount: 3, totalTokensUsage: 7, modelSummaryList: [] },
+			modelDataList: [],
+			granularity: 'hour',
+		});
+
+		expect(result.history[0].at).toBe(Date.UTC(2026, 11, 23, 0, 0, 0) - 8 * 60 * 60 * 1000);
+	});
 });
 
 describe('glmProvider.fetch', () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
+		delete settingsStore['glmOrganizationId'];
+		delete settingsStore['glmProjectId'];
 	});
 
 	it('trims surrounding whitespace from the API key before every authorized request', async () => {
 		vi.mocked(getJson).mockImplementation(url => {
 			if (url.includes('/quota/limit')) {
-				return Promise.resolve({ code: 200, msg: 'ok', success: true, data: { limits: [], level: 'pro' } });
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: { limits: [{ type: 'CREDIT_LIMIT', unit: 3, number: 5, percentage: 0, currentValue: 0, usage: 12000, nextResetTime: 1758000000000 }], level: 'pro' },
+				});
+			}
+			if (url.includes('/credit-usage/usage-detail')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: { x_time: [], creditsUsage: [], totalUsage: { totalCreditsUsage: 0 }, summary: { totalCredits: 0 } },
+				});
 			}
 			return Promise.reject(new Error('unavailable'));
 		});
@@ -237,69 +516,202 @@ describe('glmProvider.fetch', () => {
 			.rejects.toThrow('GLM 配额业务错误');
 	});
 
-	it('starts quota, subscription and daily detail requests in one batch', async () => {
-		function deferred<T>() {
-			let resolve!: (value: T) => void;
-			const promise = new Promise<T>(res => { resolve = res; });
-			return { promise, resolve };
-		}
+	it('returns an actionable emptyReason for no Coding Plan instead of a hard error', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.includes('/quota/limit')) {
+				return Promise.resolve({ code: 500, msg: '当前用户不存在coding plan', success: false });
+			}
+			return Promise.reject(new Error('unavailable'));
+		});
 
-		const quota = deferred<unknown>();
-		const subscription = deferred<unknown>();
-		const model = deferred<unknown>();
-		const tool = deferred<unknown>();
-		vi.mocked(getJson)
-			.mockReturnValueOnce(quota.promise)
-			.mockReturnValueOnce(subscription.promise)
-			.mockReturnValueOnce(model.promise)
-			.mockReturnValueOnce(tool.promise);
+		const result = await glmProvider.fetch('glm-secret-key', undefined) as GlmServiceData;
+		expect(result.slots).toStrictEqual([]);
+		expect(result.emptyReason).toContain('请确认使用的是个人/团队编程套餐 Key');
+	});
+
+	it('normalizes monitor rate-limit envelopes to a friendly retry message', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.includes('/quota/limit')) {
+				return Promise.resolve({ code: 1303, msg: '频率过高', success: false });
+			}
+			return Promise.reject(new Error('unavailable'));
+		});
+
+		await expect(glmProvider.fetch('rate-limit-key', undefined))
+			.rejects.toThrow('GLM 请求频率过高，请稍后重试');
+	});
+
+	it('attaches optional BigModel organization/project headers only when both are configured', async () => {
+		settingsStore['glmOrganizationId'] = 'org-1';
+		settingsStore['glmProjectId'] = 'proj-1';
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.includes('/quota/limit')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: { limits: [{ type: 'CREDIT_LIMIT', unit: 3, number: 5, percentage: 1, currentValue: 120, usage: 12000, nextResetTime: 1758000000000 }], level: 'pro' },
+				});
+			}
+			if (url.includes('/credit-usage/usage-detail')) {
+				return Promise.resolve({ code: 200, msg: 'ok', success: true, data: { x_time: [], creditsUsage: [], totalUsage: { totalCreditsUsage: 0 }, summary: { totalCredits: 0 } } });
+			}
+			return Promise.reject(new Error('unavailable'));
+		});
+
+		await glmProvider.fetch('org-key', undefined);
+		const firstHeaders = vi.mocked(getJson).mock.calls[0][1];
+		expect(firstHeaders).toStrictEqual({
+			'Authorization': 'Bearer org-key',
+			'Bigmodel-Organization': 'org-1',
+			'Bigmodel-Project': 'proj-1',
+		});
+	});
+
+	it('skips credit-usage probing for legacy token plans', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.includes('/quota/limit')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: { limits: [{ type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 1, nextResetTime: 1758000000000 }], level: 'pro' },
+				});
+			}
+			if (url.includes('/credit-usage/usage-detail')) {
+				return Promise.reject(new Error('credit usage should not be requested'));
+			}
+			if (url.includes('/model-usage')) {
+				return Promise.resolve({ code: 200, msg: 'ok', success: true, data: { x_time: [], modelCallCount: [], tokensUsage: [], totalUsage: { totalModelCallCount: 0, totalTokensUsage: 0, modelSummaryList: [] }, modelDataList: [], granularity: 'hour' } });
+			}
+			if (url.includes('/tool-usage')) {
+				return Promise.resolve({ code: 200, msg: 'ok', success: true, data: { x_time: [], networkSearchCount: [], webReadMcpCount: [], zreadMcpCount: [], totalUsage: { totalNetworkSearchCount: 0, totalWebReadMcpCount: 0, totalZreadMcpCount: 0, totalSearchMcpCount: 0, toolDetails: [], toolSummaryList: [] }, toolDataList: [], granularity: 'hour' } });
+			}
+			return Promise.reject(new Error('unavailable'));
+		});
+
+		const result = await glmProvider.fetch('legacy-token-key', undefined) as GlmServiceData;
+		const pathnames = vi.mocked(getJson).mock.calls.map(call => new URL(call[0]).pathname);
+		expect(pathnames).not.toContain('/api/monitor/credit-usage/usage-detail');
+		expect(result.modelUsage?.unit).toBeUndefined();
+	});
+
+	it('retries quota with type=1 when the default personal path returns no limits', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.includes('/quota/limit?type=1')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: { limits: [{ type: 'CREDIT_LIMIT', unit: 3, number: 5, percentage: 10, currentValue: 1200, usage: 12000, nextResetTime: 1758000000000 }], level: 'pro' },
+				});
+			}
+			if (url.includes('/quota/limit')) {
+				return Promise.resolve({ code: 500, msg: '当前用户不存在coding plan', success: false });
+			}
+			if (url.includes('/credit-usage/usage-detail')) {
+				return Promise.resolve({ code: 200, msg: 'ok', success: true, data: { x_time: [], creditsUsage: [], totalUsage: { totalCreditsUsage: 0 }, summary: { totalCredits: 0 } } });
+			}
+			return Promise.reject(new Error('unavailable'));
+		});
+
+		const result = await glmProvider.fetch('glm-secret-key', undefined) as GlmServiceData;
+		expect(result.level).toBe('pro');
+		expect(result.slots[0]).toMatchObject({ label: '每5小时积分', percent: 10, used: 1200, limit: 12000, unit: 'credits' });
+	});
+
+	it('fetches quota first, then optional subscription and extras batch while details stay lazy', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.includes('/quota/limit')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: { limits: [{ type: 'CREDIT_LIMIT', unit: 3, number: 5, percentage: 42, currentValue: 5040, usage: 12000, nextResetTime: 1758000000000 }], level: 'pro' },
+				});
+			}
+			if (url.includes('/subscription/list')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: [{ id: 'cur', productName: 'GLM Coding Pro', status: 'VALID', inCurrentPeriod: true, nextRenewTime: '2026-12-01T00:00:00.000Z' }],
+				});
+			}
+			if (url.includes('/credit-usage/usage-detail')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: {
+						x_time: ['2026-12-23 00:00:00'],
+						creditsUsage: [100],
+						mcpCallCount: [2],
+						totalUsage: { totalCreditsUsage: 100, totalModelCallCount: 2, cacheHitRate: 66.6 },
+						summary: { totalCredits: 100, avgCredits: 50 },
+					},
+				});
+			}
+			if (url.includes('/customer-package-reset')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: { fiveHourResets: [{ recordId: 1, expireTime: '2026-11-07 23:59:59', available: true }], weekResets: [] },
+				});
+			}
+			if (url.includes('/boosterPack/usage/remaining')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: { totalBalance: 8400, totalMagnitude: 60000, packageCount: 1, unusedPackCount: 1, nearestExpireTime: 1759900000000 },
+				});
+			}
+			if (url.includes('/boosterPack/orders')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: [{ orderId: 'order-1', productName: '30k credits pack', totalQuota: 30000, usedQuota: 21600, expireTime: '2026-11-02 10:12:00', inUse: true }],
+				});
+			}
+			return Promise.reject(new Error('unavailable'));
+		});
 
 		const logger = { log: vi.fn() };
-		const pending = glmProvider.fetch('test-key', undefined, logger);
+		const result = await glmProvider.fetch('test-key', undefined, logger) as GlmServiceData;
 
 		const calls = vi.mocked(getJson).mock.calls;
 		expect(calls.map(call => new URL(call[0]).pathname)).toStrictEqual([
 			'/api/monitor/usage/quota/limit',
 			'/api/biz/subscription/list',
-			'/api/monitor/usage/model-usage',
-			'/api/monitor/usage/tool-usage',
+			'/api/biz/customer-package-reset/list',
+			'/api/biz/boosterPack/usage/remaining',
+			'/api/biz/boosterPack/orders',
 		]);
 		expect(calls.every(call => call[3] === undefined && call[4] === logger)).toBe(true);
-
-		quota.resolve({ code: 200, msg: 'ok', success: true, data: { limits: [], level: 'pro' } });
-		subscription.resolve({ code: 200, msg: 'ok', success: true, data: [] });
-		model.resolve({
-			code: 200,
-			msg: 'ok',
-			success: true,
-			data: {
-				x_time: [], modelCallCount: [], tokensUsage: [],
-				totalUsage: { totalModelCallCount: 0, totalTokensUsage: 0, modelSummaryList: [] },
-				modelDataList: [], granularity: 'hour',
-			},
-		});
-		tool.resolve({
-			code: 200,
-			msg: 'ok',
-			success: true,
-			data: {
-				x_time: [], networkSearchCount: [], webReadMcpCount: [], zreadMcpCount: [],
-				totalUsage: {
-					totalNetworkSearchCount: 0, totalWebReadMcpCount: 0, totalZreadMcpCount: 0,
-					totalSearchMcpCount: 0, toolDetails: [], toolSummaryList: [],
-				},
-				toolDataList: [], granularity: 'hour',
-			},
-		});
-
-		const result = await pending as GlmServiceData;
 		expect(result.level).toBe('pro');
-		expect(result.modelUsage?.history).toStrictEqual([]);
-		expect(result.toolUsage?.history).toStrictEqual([]);
-		expect(result.nextRenewTime).toBeUndefined();
+		expect(result.subscription).toStrictEqual({ productName: 'GLM Coding Pro', status: 'VALID', nextRenewTime: '2026-12-01T00:00:00.000Z' });
+		expect(result.modelUsage).toBeUndefined();
+		expect(result.toolUsage).toBeUndefined();
+		expect(result.modelUsageByRange).toStrictEqual({});
+		expect(result.toolUsageByRange).toStrictEqual({});
+		expect(result.nextRenewTime).toBe('2026-12-01T00:00:00.000Z');
+		expect(result.extras).toMatchObject({
+			resetCards: { fiveHourAvailable: 1, weekAvailable: 0, fiveHourNearestExpiry: '2026-11-07 23:59:59' },
+			creditsPacks: {
+				remaining: 8400,
+				total: 60000,
+				packs: 1,
+				unusedPacks: 1,
+				nearestExpireTime: 1759900000000,
+				orders: [{ orderId: 'order-1', productName: '30k credits pack', totalQuota: 30000, usedQuota: 21600, expireTime: '2026-11-02 10:12:00', inUse: true, refundable: false }],
+			},
+		});
 	});
 
-	it('logs safe messages when subscription and daily details degrade', async () => {
+	it('logs safe messages when optional GLM requests degrade', async () => {
 		const logger = { log: vi.fn() };
 		vi.mocked(getJson).mockImplementation(url => {
 			if (url.includes('/quota/limit')) {
@@ -313,6 +725,12 @@ describe('glmProvider.fetch', () => {
 			if (url.includes('/model-usage')) {
 				return Promise.reject(Object.assign(new Error('model unavailable'), { responseBody: 'model-secret' }));
 			}
+			if (url.includes('/customer-package-reset')) {
+				return Promise.reject(Object.assign(new Error('reset cards unavailable'), { responseBody: 'reset-secret' }));
+			}
+			if (url.includes('/boosterPack')) {
+				return Promise.reject(Object.assign(new Error('credits packs unavailable'), { responseBody: 'pack-secret' }));
+			}
 			return Promise.reject(Object.assign(new Error('tool unavailable'), { responseBody: 'tool-secret' }));
 		});
 
@@ -322,15 +740,16 @@ describe('glmProvider.fetch', () => {
 		expect(result.nextRenewTime).toBeUndefined();
 		expect(result.modelUsage).toBeUndefined();
 		expect(result.toolUsage).toBeUndefined();
+		expect(result.extras).toBeUndefined();
 		expect(logger.log).toHaveBeenCalledWith('[glm] fetch subscription failed: subscription unavailable');
-		expect(logger.log).toHaveBeenCalledWith('[glm] fetch model usage failed: model unavailable');
-		expect(logger.log).toHaveBeenCalledWith('[glm] fetch tool usage failed: tool unavailable');
+		expect(logger.log).toHaveBeenCalledWith('[glm] fetch reset cards failed: reset cards unavailable');
+		expect(logger.log).toHaveBeenCalledWith('[glm] fetch credits packs failed: credits packs unavailable');
 		const messages = logger.log.mock.calls.map(call => call[0]).join('\n');
 		expect(messages).not.toContain('glm-secret-key');
 		expect(messages).not.toContain('Authorization');
 		expect(messages).not.toContain('subscriber-personal-profile');
-		expect(messages).not.toContain('model-secret');
-		expect(messages).not.toContain('tool-secret');
+		expect(messages).not.toContain('reset-secret');
+		expect(messages).not.toContain('pack-secret');
 	});
 
 	it('passes the logger to lazy detail requests and preserves partial failure results', async () => {

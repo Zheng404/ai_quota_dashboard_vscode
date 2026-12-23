@@ -18,7 +18,7 @@
 
 | 能力 | 说明 |
 |------|------|
-| GLM Coding Plan (CN) | 配额进度、套餐信息、模型/工具用量、当日/近 7 天/近 30 天 SVG 趋势图 |
+| GLM Coding Plan (CN) | 配额进度（含新版 CREDIT_LIMIT 积分槽）、订阅摘要、重置卡/加油包、模型/工具详情、credit-usage 优先回落、峰谷提示、当日/近 7 天/近 30 天趋势 |
 | Kimi Membership | 会员等级徽章、5 小时频率限制、本周用量，以及接口实际返回时的月度总额和 Coding 用量 |
 | 状态栏与仪表盘 | 状态栏显示配额和重置倒计时；侧边栏 Webview 提供服务管理与详情 |
 | 无缝刷新与错误保留 | 刷新期间保留旧卡片；缺少 Key 显示独立配置态，刷新失败时保留上次正常数据并明确标记过期 |
@@ -56,7 +56,7 @@ code --install-extension ai-quota-dashboard-2.0.0.vsix
 
 | 服务 | 凭证 | 获取位置 |
 |------|------|----------|
-| GLM Coding Plan (CN) | API Key，作为 Bearer Token 使用 | [GLM 开放平台 API Key](https://open.bigmodel.cn/usercenter/apikey) |
+| GLM Coding Plan (CN) | Coding Plan 套餐 API Key，作为 Bearer Token 使用 | [个人编程套餐 → 套餐概览](https://bigmodel.cn/coding-plan/personal/overview)；标准 API Key 不消耗套餐额度 |
 | Kimi Membership | `sk-` 开头的 Kimi Code API Key | [Kimi Code 控制台](https://www.kimi.com/code/) |
 
 Kimi 仅接受 Code API Key。网页 Cookie、网页 JWT 等非 `sk-` 凭证不会被用于发起请求。
@@ -86,13 +86,17 @@ API Key 保存在 VSCode Secret Storage，且只在 Extension Host 内读取和�
 | `aiQuotaDashboard.refreshInterval` | `60` 秒 | 自动刷新间隔；`0` 禁用 |
 | `aiQuotaDashboard.warnThreshold` | `0.8` | 配额使用率达到或超过阈值时预警（默认 80%）；`0` 或 `1` 不触发阈值通知 |
 | `aiQuotaDashboard.afkThreshold` | `3600` 秒 | 无活动超过该时长后跳过自动刷新；`0` 禁用 AFK 检测 |
+| `aiQuotaDashboard.glmOrganizationId` | 空 | 可选：GLM 新组织账号的 `Bigmodel-Organization` 请求头；仅当 `type=1` 仍返回空数据时填写 |
+| `aiQuotaDashboard.glmProjectId` | 空 | 可选：GLM 新组织账号的 `Bigmodel-Project` 请求头；需与 `glmOrganizationId` 同时填写 |
 
 ### GLM 展示
 
-- 每 5 小时、每周及 MCP 每月等接口返回的配额槽。
-- 套餐等级与可用的续费时间。
-- 模型用量和工具用量两个详情标签，均支持当日、近 7 天、近 30 天。
-- 首次拉取当日详情，其他范围通过 `requestDetailRange` 懒加载；全局刷新时保留已缓存的其他范围及其 `detailStates`。
+- 每 5 小时、每周及 MCP 每月等接口返回的配额槽；新版积分制套餐显示 `CREDIT_LIMIT` 积分槽，历史趋势按 credits/tokens/percent/calls 区分语义。
+- 套餐等级、订阅 productName/status 与可用续费时间；若未检测到 Coding Plan 额度，会提示确认使用的是套餐 Key 而不是标准 API Key。
+- 附加权益区显示 5小时/每周重置卡、加油包余额、生效中加油包和 7 天内临期提醒；GLM 高峰/非高峰按 Asia/Shanghai 提示，非高峰为 0.5x 积分。
+- 模型用量和工具用量两个详情标签，均支持当日、近 7 天、近 30 天；V3 积分制优先使用 credit-usage 口径并展示 Cache 命中率/日均积分，接口不可用时回落旧 model/tool 口径。
+- 首次进入仪表盘只加载配额/订阅/附加权益；当日与范围详情由详情面板按需懒加载，避免详情接口拖慢首屏。全局刷新保留已缓存范围及 `detailStates`。
+- 可用重置卡会显示“使用”按钮；该操作必须二次确认，成功后刷新服务，不会自动消耗重置卡。
 - 同一服务与范围的并发请求会按 `serviceId:range` 去重。空响应、模型与工具用量同时缺失或请求失败会进入可重试错误态，不会清空其他范围；完成时基于最新服务快照合并，避免覆盖并发刷新的配额或过期状态。
 - 模型/工具主标签与时间范围子标签共享详情面板，面板通过复合 `aria-labelledby` 同时关联当前两级标签，并提供加载状态、错误提示和重试按钮。
 

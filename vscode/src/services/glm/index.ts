@@ -18,5 +18,5 @@ export const glmDescriptor: ServiceDescriptor = {
 	detailProvider: glmDetailProvider,
 	mergeDetailData: mergeGlmDetailData,
 	helpCommand: 'showGlmHelp',
-	helpMessage: '请访问 https://open.bigmodel.cn/usercenter/apikey 获取 API Key（Bearer Token）',
+	helpMessage: 'GLM Coding Plan 请使用「个人编程套餐 → 套餐概览」创建的套餐 Key；标准 API Key 不消耗 Coding Plan 额度。获取入口：https://bigmodel.cn/coding-plan/personal/overview',
 };

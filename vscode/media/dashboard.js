@@ -186,6 +186,19 @@
   function formatPercent(percent) {
     return Number.isInteger(percent) ? String(percent) : percent.toFixed(1);
   }
+  function slotUnitLabel(unit) {
+    switch (unit) {
+      case "credits":
+        return "\u79EF\u5206";
+      case "calls":
+        return "\u6B21";
+      case "percent":
+        return "%";
+      case "tokens":
+      default:
+        return "Token";
+    }
+  }
   function renderQuotaCard(slot, serviceId, index) {
     const percent = normalizePercent(slot.percent);
     const percentText = formatPercent(percent);
@@ -195,7 +208,7 @@
     const label = includedInTotal ? slot.label.replace(/\s*[（(]含于总额[）)]/g, "") : slot.label;
     const details = [];
     if (slot.used != null && slot.limit != null) {
-      details.push("<span>\u5DF2\u7528 " + fmtNum(slot.used) + " / \u9650\u989D " + fmtNum(slot.limit) + "</span>");
+      details.push("<span>\u5DF2\u7528 " + fmtNum(slot.used) + " / \u9650\u989D " + fmtNum(slot.limit) + " " + slotUnitLabel(slot.unit) + "</span>");
     }
     if (slot.resetsAt) {
       const resetDate = new Date(slot.resetsAt);
@@ -206,7 +219,7 @@
   }
   function renderQuotaSection(data) {
     const slots = data.slots ?? [];
-    const content = slots.length > 0 ? '<div class="quota-list">' + slots.map((slot, index) => renderQuotaCard(slot, data.id, index)).join("") + "</div>" : '<div class="inline-empty" role="status">\u6682\u672A\u6536\u5230\u914D\u989D\u6570\u636E</div>';
+    const content = slots.length > 0 ? '<div class="quota-list">' + slots.map((slot, index) => renderQuotaCard(slot, data.id, index)).join("") + "</div>" : '<div class="inline-empty" role="status">' + escapeHtml(data.emptyReason ?? "\u6682\u672A\u6536\u5230\u914D\u989D\u6570\u636E") + "</div>";
     return '<section class="quota-section" aria-label="' + escapeHtml(data.name) + '\u914D\u989D\u7528\u91CF">' + content + "</section>";
   }
   var bundleTemplates = {};
@@ -220,6 +233,19 @@
     const tmpl = bundleTemplates[data.kind];
     if (tmpl) return tmpl.renderCard(data);
     return '<article class="service-card service-card-error" data-service-card="' + escapeHtml(data.id) + '">' + renderServiceHeader(data, { serviceLabel: getServiceLabel(data.kind), badgeHtml: '<span class="service-badge badge-error">\u672A\u6CE8\u518C</span>' }) + '<div class="service-error">' + renderIcon("circle-alert") + '<p class="error-message">\u670D\u52A1\u7C7B\u578B <code>' + escapeHtml(data.kind) + "</code> \u6682\u65E0\u4E13\u7528\u4EEA\u8868\u76D8\uFF0C\u8BF7\u5728\u670D\u52A1\u76EE\u5F55\u4E2D\u6CE8\u518C\u6A21\u677F\u3002</p></div></article>";
+  }
+
+  // src/services/glm/time.ts
+  var SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1e3;
+  function getGlmPeakState(now = Date.now()) {
+    const shanghai = new Date(now + SHANGHAI_OFFSET_MS);
+    const day = shanghai.getUTCDay();
+    const minutes = shanghai.getUTCHours() * 60 + shanghai.getUTCMinutes();
+    const isPeak = day >= 1 && day <= 5 && minutes >= 14 * 60 && minutes < 18 * 60;
+    return {
+      isPeak,
+      text: isPeak ? "\u9AD8\u5CF0 14:00-18:00" : "\u975E\u9AD8\u5CF0 \xB7 0.5x \u79EF\u5206"
+    };
   }
 
   // src/webview/cards/glm.ts
@@ -237,10 +263,73 @@
     const id = escapeHtml(data.id);
     const level = data.level?.trim();
     const badgeHtml = level ? '<span class="service-badge glm-level-badge">' + escapeHtml(level.toUpperCase()) + "</span>" : "";
-    return '<article class="service-card glm-card" id="glm-card-' + id + '" data-service-card="' + id + '" aria-labelledby="service-title-' + id + '">' + renderServiceHeader(data, { serviceLabel: "GLM Coding Plan (CN)", badgeHtml, renewal: data.nextRenewTime }) + renderStaleNotice(data) + renderQuotaSection(data) + renderGlmDetailSection(data, state) + "</article>";
+    return '<article class="service-card glm-card" id="glm-card-' + id + '" data-service-card="' + id + '" aria-labelledby="service-title-' + id + '">' + renderServiceHeader(data, { serviceLabel: "GLM Coding Plan (CN)", badgeHtml, renewal: data.nextRenewTime }) + renderStaleNotice(data) + renderQuotaSection(data) + renderGlmPeakHint() + renderGlmExtrasSection(data) + renderGlmDetailSection(data, state) + "</article>";
+  }
+  function renderGlmPeakHint() {
+    const peak = getGlmPeakState();
+    return '<div class="glm-peak-hint' + (peak.isPeak ? " is-peak" : "") + '" role="status"><span class="glm-peak-label">\u8BA1\u8D39\u65F6\u6BB5</span><span class="glm-peak-value">' + escapeHtml(peak.text) + "</span></div>";
+  }
+  function formatResetCardLine(count, expiry) {
+    return expiry ? `${count} \u5F20 \xB7 \u6709\u6548\u81F3 ${expiry}` : `${count} \u5F20`;
+  }
+  function renderUseResetCardButton(svcId, resetType, card) {
+    if (!card) return "";
+    const grantAttr = card.grantType ? ' data-grant-type="' + escapeHtml(card.grantType) + '"' : "";
+    return '<button type="button" class="btn btn-sm btn-secondary glm-use-reset-card" data-svc-id="' + escapeHtml(svcId) + '" data-reset-type="' + resetType + '" data-record-id="' + card.recordId + '"' + grantAttr + ' data-focus-key="glm-use-reset-' + escapeHtml(svcId) + "-" + resetType + '">' + renderIcon("refresh-cw") + "\u4F7F\u7528</button>";
+  }
+  function formatCreditsPacks(info) {
+    const hasBalance = (info.remaining ?? 0) > 0 || (info.packs ?? 0) > 0;
+    if (!hasBalance) return "\u65E0\u52A0\u6CB9\u5305";
+    const balance = info.remaining != null && info.total != null ? `${fmtNum(info.remaining)} / ${fmtNum(info.total)} \u79EF\u5206` : info.remaining != null ? `${fmtNum(info.remaining)} \u79EF\u5206\u5269\u4F59` : "\u4F59\u989D\u6682\u4E0D\u53EF\u7528";
+    const packs = info.packs != null ? ` \xB7 ${info.packs} \u4E2A\u5305` : "";
+    const expiry = info.nearestExpireTime ? ` \xB7 \u6700\u8FD1\u5230\u671F ${fmtDateTime(new Date(info.nearestExpireTime))}` : "";
+    return balance + packs + expiry;
+  }
+  function formatActiveCreditsPack(info) {
+    const order = info.orders?.find((item) => item.inUse) ?? info.orders?.[0];
+    if (!order?.productName) {
+      return void 0;
+    }
+    const used = order.usedQuota != null && order.totalQuota != null ? ` \xB7 ${fmtNum(order.usedQuota)} / ${fmtNum(order.totalQuota)} \u79EF\u5206` : "";
+    const expire = order.expireTime ? ` \xB7 \u5230\u671F ${order.expireTime}` : "";
+    return `${order.productName}${used}${expire}`;
+  }
+  function parseExpiryTime(expiry) {
+    if (!expiry) {
+      return void 0;
+    }
+    const parsed = Date.parse(expiry.replace(" ", "T"));
+    return Number.isFinite(parsed) ? parsed : void 0;
+  }
+  function isWithinDays(time, days) {
+    if (time == null || !Number.isFinite(time)) {
+      return false;
+    }
+    const diff = time - Date.now();
+    return diff > 0 && diff <= days * 24 * 60 * 60 * 1e3;
+  }
+  function renderGlmExtrasSection(data) {
+    const resetCards = data.extras?.resetCards;
+    const creditsPacks = data.extras?.creditsPacks;
+    if (!resetCards && !creditsPacks) return "";
+    const resetHtml = resetCards ? '<div class="glm-extra-item"><span class="glm-extra-label">5\u5C0F\u65F6\u91CD\u7F6E\u5361</span><span class="glm-extra-value">' + escapeHtml(formatResetCardLine(resetCards.fiveHourAvailable, resetCards.fiveHourNearestExpiry)) + "</span>" + renderUseResetCardButton(data.id, "FIVE_HOUR", resetCards.fiveHourCards?.[0]) + '</div><div class="glm-extra-item"><span class="glm-extra-label">\u6BCF\u5468\u91CD\u7F6E\u5361</span><span class="glm-extra-value">' + escapeHtml(formatResetCardLine(resetCards.weekAvailable, resetCards.weekNearestExpiry)) + "</span>" + renderUseResetCardButton(data.id, "WEEK", resetCards.weekCards?.[0]) + "</div>" : "";
+    const activePack = creditsPacks ? formatActiveCreditsPack(creditsPacks) : void 0;
+    const creditsHtml = creditsPacks ? '<div class="glm-extra-item"><span class="glm-extra-label">\u52A0\u6CB9\u5305</span><span class="glm-extra-value">' + escapeHtml(formatCreditsPacks(creditsPacks)) + "</span></div>" + (activePack ? '<div class="glm-extra-item"><span class="glm-extra-label">\u751F\u6548\u4E2D\u52A0\u6CB9\u5305</span><span class="glm-extra-value">' + escapeHtml(activePack) + "</span></div>" : "") : "";
+    const warnings = [];
+    if (resetCards && isWithinDays(parseExpiryTime(resetCards.fiveHourNearestExpiry), 7)) {
+      warnings.push(`5\u5C0F\u65F6\u91CD\u7F6E\u5361 ${resetCards.fiveHourNearestExpiry} \u5230\u671F`);
+    }
+    if (resetCards && isWithinDays(parseExpiryTime(resetCards.weekNearestExpiry), 7)) {
+      warnings.push(`\u6BCF\u5468\u91CD\u7F6E\u5361 ${resetCards.weekNearestExpiry} \u5230\u671F`);
+    }
+    if (creditsPacks && isWithinDays(creditsPacks.nearestExpireTime, 7)) {
+      warnings.push(`\u52A0\u6CB9\u5305 ${fmtDateTime(new Date(creditsPacks.nearestExpireTime ?? 0))} \u5230\u671F`);
+    }
+    const warningHtml = warnings.length > 0 ? '<div class="glm-extra-item glm-extra-warning"><span class="glm-extra-label">\u4E34\u671F\u63D0\u9192</span><span class="glm-extra-value">' + escapeHtml(warnings.join("\uFF1B")) + "</span></div>" : "";
+    return '<section class="glm-extras-section" aria-label="\u9644\u52A0\u6743\u76CA"><div class="glm-extras-title">\u9644\u52A0\u6743\u76CA</div><div class="glm-extras-list">' + resetHtml + creditsHtml + warningHtml + "</div></section>";
   }
   function getModelColor(modelName) {
-    if (modelName === "Token \u6D88\u8017\u603B\u91CF") return "#666";
+    if (modelName === "Token \u6D88\u8017\u603B\u91CF" || modelName === "\u79EF\u5206\u6D88\u8017\u603B\u91CF") return "#666";
     const colors = {
       "GLM-5.1": "#4A90D9",
       "GLM-5": "#4A90D9",
@@ -261,7 +350,9 @@
     };
     return colors[toolCode] || "#888";
   }
-  function renderGlmModelDetail(usage, range) {
+  function renderGlmModelDetail(usage, range, data) {
+    const unitText = usage.unit === "credits" ? "\u79EF\u5206" : "Token";
+    const totalName = unitText + "\u6D88\u8017\u603B\u91CF";
     let totalSeries = [];
     if (usage.modelSeries && usage.modelSeries.length > 0) {
       const dataLen = usage.modelSeries[0].tokensUsage ? usage.modelSeries[0].tokensUsage.length : 0;
@@ -273,23 +364,45 @@
         }
         totalTokensUsage.push(sum);
       }
-      totalSeries = [{ modelName: "Token \u6D88\u8017\u603B\u91CF", tokensUsage: totalTokensUsage, totalTokens: usage.totalTokens }];
+      totalSeries = [{ modelName: totalName, tokensUsage: totalTokensUsage, totalTokens: usage.totalCredits ?? usage.totalTokens }];
     }
-    const chart = renderGlmChart(usage.modelSeries.concat(totalSeries), usage.xTime, "tokens", range);
+    const chart = renderGlmChart(usage.modelSeries.concat(totalSeries), usage.xTime, "tokens", range, usage.unit);
     const summaryItems = usage.modelSummary.map(
       (m) => '<div class="glm-summary-item"><span class="glm-summary-dot" style="background:' + getModelColor(m.modelName) + '"></span><span class="glm-summary-name">' + escapeHtml(m.modelName) + '</span><span class="glm-summary-value">' + fmtNum(m.totalTokens) + "</span></div>"
     ).join("");
-    const totalItem = '<div class="glm-summary-item"><span class="glm-summary-dot" style="background:' + getModelColor("Token \u6D88\u8017\u603B\u91CF") + '"></span><span class="glm-summary-name">Token \u6D88\u8017\u603B\u91CF</span><span class="glm-summary-value">' + fmtNum(usage.totalTokens) + "</span></div>";
-    return chart + '<div class="glm-summary-row">' + totalItem + summaryItems + "</div>";
+    const totalValue = usage.totalCredits ?? usage.totalTokens;
+    const totalItem = '<div class="glm-summary-item"><span class="glm-summary-dot" style="background:' + getModelColor(totalName) + '"></span><span class="glm-summary-name">' + escapeHtml(totalName) + '</span><span class="glm-summary-value">' + fmtNum(totalValue) + "</span></div>";
+    const kpiItems = [];
+    if (usage.unit === "credits") {
+      if (usage.cacheHitRate != null && Number.isFinite(usage.cacheHitRate)) {
+        kpiItems.push("Cache \u547D\u4E2D\u7387 " + usage.cacheHitRate.toFixed(1) + "%");
+      }
+      const avgCredits = usage.avgCredits;
+      if (avgCredits != null && Number.isFinite(avgCredits)) {
+        kpiItems.push("\u65E5\u5747\u79EF\u5206 " + fmtNum(avgCredits));
+      }
+      if (usage.totalCredits != null && Number.isFinite(usage.totalCredits)) {
+        kpiItems.push("\u603B\u79EF\u5206 " + fmtNum(usage.totalCredits));
+      }
+      const weeklySlot = data?.slots.find((slot) => slot.unit === "credits" && slot.label.includes("\u6BCF\u5468"));
+      const weeklyRemaining = weeklySlot?.used != null && weeklySlot.limit != null ? Math.max(0, weeklySlot.limit - weeklySlot.used) : void 0;
+      if (weeklyRemaining !== void 0 && avgCredits != null && avgCredits > 0) {
+        const days = weeklyRemaining / avgCredits;
+        kpiItems.push("\u5468\u989D\u5EA6\u9884\u8BA1\u53EF\u7528 " + (days < 1 ? "<1" : days.toFixed(1)) + " \u5929");
+      }
+    }
+    const kpiHtml = kpiItems.length > 0 ? '<div class="glm-kpi-row">' + kpiItems.map((item) => '<span class="glm-kpi-item">' + escapeHtml(item) + "</span>").join("") + "</div>" : "";
+    return chart + kpiHtml + '<div class="glm-summary-row">' + totalItem + summaryItems + "</div>";
   }
   function renderGlmToolDetail(usage, range) {
-    const chart = renderGlmChart(usage.toolSeries, usage.xTime, "calls", range);
+    const chart = renderGlmChart(usage.toolSeries, usage.xTime, "calls", range, usage.unit);
+    const unitSuffix = usage.unit === "credits" ? " \u79EF\u5206" : " \u6B21";
     const summaryItems = usage.toolSummary.map(
-      (t) => '<div class="glm-summary-item"><span class="glm-summary-dot" style="background:' + getToolColor(t.toolCode) + '"></span><span class="glm-summary-name">' + escapeHtml(t.toolName.replace(/\s*MCP$/, "")) + '</span><span class="glm-summary-value">' + t.totalUsageCount + " \u6B21</span></div>"
+      (t) => '<div class="glm-summary-item"><span class="glm-summary-dot" style="background:' + getToolColor(t.toolCode) + '"></span><span class="glm-summary-name">' + escapeHtml(t.toolName.replace(/\s*MCP$/, "")) + '</span><span class="glm-summary-value">' + fmtNum(t.totalUsageCount) + unitSuffix + "</span></div>"
     ).join("");
     return chart + '<div class="glm-summary-row">' + summaryItems + "</div>";
   }
-  function renderGlmChart(series, xTime, valueKey, range) {
+  function renderGlmChart(series, xTime, valueKey, range, unit = "tokens") {
     if (!series || series.length === 0 || !xTime || xTime.length === 0) {
       return '<div class="glm-detail-empty" role="status">\u5F53\u524D\u8303\u56F4\u6682\u65E0\u53EF\u7ED8\u5236\u7684\u7528\u91CF\u6570\u636E</div>';
     }
@@ -331,7 +444,7 @@
       const y = padding.top + i / 4 * chartH;
       gridLines += '<line x1="' + padding.left + '" y1="' + y + '" x2="' + (width - padding.right) + '" y2="' + y + '" stroke="var(--vscode-panel-border)" stroke-width="0.5" opacity="0.3"/>';
     }
-    const chartLabel = (valueKey === "tokens" ? "Token \u7528\u91CF" : "\u5DE5\u5177\u8C03\u7528\u6B21\u6570") + "\u6298\u7EBF\u56FE\uFF0C" + RANGE_LABELS[range] + "\uFF1B\u6570\u503C\u89C1\u4E0B\u65B9\u6C47\u603B";
+    const chartLabel = (valueKey === "tokens" ? unit === "credits" ? "\u79EF\u5206\u7528\u91CF" : "Token \u7528\u91CF" : unit === "credits" ? "\u5DE5\u5177\u79EF\u5206\u6D88\u8017" : "\u5DE5\u5177\u8C03\u7528\u6B21\u6570") + "\u6298\u7EBF\u56FE\uFF0C" + RANGE_LABELS[range] + "\uFF1B\u6570\u503C\u89C1\u4E0B\u65B9\u6C47\u603B";
     const svg = '<svg class="glm-chart" viewBox="0 0 ' + width + " " + height + '" preserveAspectRatio="none" role="img" aria-label="' + chartLabel + '" focusable="false">' + gridLines + lines + "</svg>";
     return '<div class="glm-chart-wrap">' + svg + "</div>";
   }
@@ -355,6 +468,7 @@
   function renderGlmDetailSection(data, state) {
     const id = escapeHtml(data.id);
     const contentId = "glm-detail-content-" + id;
+    const shouldAutoloadDay = state.subTab === "day" && !getCurrentUsage(state) && !state.data?.detailStates?.day;
     const mainTabs = ["model", "tool"].map((tab) => {
       const selected = state.mainTab === tab;
       return '<button type="button" role="tab" class="glm-main-tab' + (selected ? " active" : "") + '" id="glm-main-tab-' + id + "-" + tab + '" data-svc-id="' + id + '" data-tab="' + tab + '" data-focus-key="glm-main-' + id + "-" + tab + '" aria-selected="' + selected + '" aria-controls="' + contentId + '" tabindex="' + (selected ? "0" : "-1") + '">' + (tab === "model" ? "\u6A21\u578B\u7528\u91CF" : "\u5DE5\u5177\u7528\u91CF") + "</button>";
@@ -363,7 +477,7 @@
       const selected = state.subTab === range;
       return '<button type="button" role="tab" class="glm-sub-tab' + (selected ? " active" : "") + '" id="glm-sub-tab-' + id + "-" + range + '" data-svc-id="' + id + '" data-range="' + range + '" data-focus-key="glm-sub-' + id + "-" + range + '" aria-selected="' + selected + '" aria-controls="' + contentId + '" tabindex="' + (selected ? "0" : "-1") + '">' + RANGE_LABELS[range] + "</button>";
     }).join("");
-    return '<section class="glm-detail-section" aria-label="\u4F7F\u7528\u8BE6\u60C5"><div class="glm-main-tabs" role="tablist" aria-label="\u7528\u91CF\u7C7B\u578B">' + mainTabs + '</div><div class="glm-sub-tabs" role="tablist" aria-label="\u65F6\u95F4\u8303\u56F4">' + subTabs + '</div><div class="glm-detail-content" id="' + contentId + '" role="tabpanel" data-focus-key="glm-detail-' + id + '" aria-labelledby="' + getDetailLabelledBy(id, state) + '" aria-live="polite" aria-busy="' + isCurrentDetailBusy(state) + '" tabindex="0">' + renderGlmDetailContent(state) + "</div></section>";
+    return '<section class="glm-detail-section" aria-label="\u4F7F\u7528\u8BE6\u60C5"><div class="glm-main-tabs" role="tablist" aria-label="\u7528\u91CF\u7C7B\u578B">' + mainTabs + '</div><div class="glm-sub-tabs" role="tablist" aria-label="\u65F6\u95F4\u8303\u56F4">' + subTabs + '</div><div class="glm-detail-content" id="' + contentId + '" role="tabpanel" data-focus-key="glm-detail-' + id + '" data-svc-id="' + id + '"' + (shouldAutoloadDay ? ' data-glm-autoload-day="1"' : "") + ' aria-labelledby="' + getDetailLabelledBy(id, state) + '" aria-live="polite" aria-busy="' + isCurrentDetailBusy(state) + '" tabindex="0">' + renderGlmDetailContent(state) + "</div></section>";
   }
   function renderGlmDetailContent(state) {
     if (!state.data) return renderGlmLoading(state.subTab);
@@ -374,7 +488,7 @@
     if (detailState?.status === "error") statusHtml = renderGlmDetailError(state, detailState.message, Boolean(usage));
     let usageHtml = "";
     if (usage) {
-      usageHtml = state.mainTab === "model" ? renderGlmModelDetail(usage, state.subTab) : renderGlmToolDetail(usage, state.subTab);
+      usageHtml = state.mainTab === "model" ? renderGlmModelDetail(usage, state.subTab, state.data) : renderGlmToolDetail(usage, state.subTab);
     } else if (detailState?.status === "ok") {
       usageHtml = '<div class="glm-detail-empty" role="status">\u5F53\u524D\u8303\u56F4\u6682\u65E0' + (state.mainTab === "model" ? "\u6A21\u578B" : "\u5DE5\u5177") + "\u7528\u91CF\u6570\u636E</div>";
     } else if (detailState?.status !== "loading" && detailState?.status !== "error") {
@@ -439,6 +553,20 @@
       const subTab = target.closest(".glm-sub-tab");
       if (subTab?.dataset.svcId && subTab.dataset.range) {
         switchGlmSubTab(subTab.dataset.svcId, subTab.dataset.range);
+        return;
+      }
+      const useResetCard = target.closest(".glm-use-reset-card");
+      if (useResetCard?.dataset.svcId && useResetCard.dataset.resetType && useResetCard.dataset.recordId) {
+        useResetCard.setAttribute("aria-disabled", "true");
+        vscodeApi.postMessage({
+          command: "useGlmResetCard",
+          data: {
+            serviceId: useResetCard.dataset.svcId,
+            resetType: useResetCard.dataset.resetType,
+            recordId: Number(useResetCard.dataset.recordId),
+            grantType: useResetCard.dataset.grantType
+          }
+        });
         return;
       }
       const retry = target.closest(".glm-detail-retry");
@@ -783,6 +911,14 @@
   function reconcileSettingsPanels() {
     if (lastUpdateMessage) renderSettingsPanels(lastUpdateMessage.settings);
   }
+  function autoloadGlmDayDetails() {
+    document.querySelectorAll('[data-glm-autoload-day="1"]').forEach((el) => {
+      const serviceId = el.dataset.svcId;
+      if (serviceId) {
+        vscodeApi.postMessage({ command: "requestDetailRange", data: { serviceId, range: "day" } });
+      }
+    });
+  }
   function handleUpdateData(message) {
     const settings = message.settings;
     lastUpdateMessage = message;
@@ -796,6 +932,7 @@
       dashboardPanel.innerHTML = visibleServices.length > 0 ? visibleServices.map((service) => renderService(service)).join("") : renderNoConfig();
       applyRefreshingState();
       restoreDashboardFocus(dashboardPanel, focusKey);
+      autoloadGlmDayDetails();
     }
     for (const id of previousRefreshingIds) {
       if (!activeRefreshingIds.has(id)) {

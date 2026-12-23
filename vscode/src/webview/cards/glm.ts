@@ -1,7 +1,8 @@
 // GLM Coding Plan (CN) 仪表盘卡片；保留模型/工具图表与按范围懒加载
 
-import type { GlmServiceData, ModelUsageData, TimeRange, ToolUsageData } from '../../services/glm/types';
-import { escapeHtml, fmtNum, registerServiceTemplate, renderIcon, renderQuotaSection, renderServiceHeader, renderStaleNotice, vscodeApi } from '../shared';
+import type { GlmCreditsPackInfo, GlmResetCardItemInfo, GlmServiceData, ModelUsageData, TimeRange, ToolUsageData } from '../../services/glm/types';
+import { getGlmPeakState } from '../../services/glm/time';
+import { escapeHtml, fmtDateTime, fmtNum, registerServiceTemplate, renderIcon, renderQuotaSection, renderServiceHeader, renderStaleNotice, vscodeApi } from '../shared';
 
 interface GlmCardState {
 	mainTab: 'model' | 'tool';
@@ -29,14 +30,101 @@ function renderCard(data: GlmServiceData): string {
 		renderServiceHeader(data, { serviceLabel: 'GLM Coding Plan (CN)', badgeHtml, renewal: data.nextRenewTime }) +
 		renderStaleNotice(data) +
 		renderQuotaSection(data) +
+		renderGlmPeakHint() +
+		renderGlmExtrasSection(data) +
 		renderGlmDetailSection(data, state) +
 		'</article>';
+}
+
+// ====== 计费时段 / 附加权益 ======
+
+function renderGlmPeakHint(): string {
+	const peak = getGlmPeakState();
+	return '<div class="glm-peak-hint' + (peak.isPeak ? ' is-peak' : '') + '" role="status"><span class="glm-peak-label">计费时段</span><span class="glm-peak-value">' + escapeHtml(peak.text) + '</span></div>';
+}
+
+function formatResetCardLine(count: number, expiry?: string): string {
+	return expiry ? `${count} 张 · 有效至 ${expiry}` : `${count} 张`;
+}
+
+function renderUseResetCardButton(svcId: string, resetType: 'FIVE_HOUR' | 'WEEK', card?: GlmResetCardItemInfo): string {
+	if (!card) return '';
+	const grantAttr = card.grantType ? ' data-grant-type="' + escapeHtml(card.grantType) + '"' : '';
+	return '<button type="button" class="btn btn-sm btn-secondary glm-use-reset-card" data-svc-id="' + escapeHtml(svcId) + '" data-reset-type="' + resetType + '" data-record-id="' + card.recordId + '"' + grantAttr + ' data-focus-key="glm-use-reset-' + escapeHtml(svcId) + '-' + resetType + '">' + renderIcon('refresh-cw') + '使用</button>';
+}
+
+function formatCreditsPacks(info: GlmCreditsPackInfo): string {
+	const hasBalance = (info.remaining ?? 0) > 0 || (info.packs ?? 0) > 0;
+	if (!hasBalance) return '无加油包';
+	const balance = info.remaining != null && info.total != null
+		? `${fmtNum(info.remaining)} / ${fmtNum(info.total)} 积分`
+		: info.remaining != null
+			? `${fmtNum(info.remaining)} 积分剩余`
+			: '余额暂不可用';
+	const packs = info.packs != null ? ` · ${info.packs} 个包` : '';
+	const expiry = info.nearestExpireTime ? ` · 最近到期 ${fmtDateTime(new Date(info.nearestExpireTime))}` : '';
+	return balance + packs + expiry;
+}
+
+function formatActiveCreditsPack(info: GlmCreditsPackInfo): string | undefined {
+	const order = info.orders?.find(item => item.inUse) ?? info.orders?.[0];
+	if (!order?.productName) { return undefined; }
+	const used = order.usedQuota != null && order.totalQuota != null
+		? ` · ${fmtNum(order.usedQuota)} / ${fmtNum(order.totalQuota)} 积分`
+		: '';
+	const expire = order.expireTime ? ` · 到期 ${order.expireTime}` : '';
+	return `${order.productName}${used}${expire}`;
+}
+
+function parseExpiryTime(expiry?: string): number | undefined {
+	if (!expiry) { return undefined; }
+	const parsed = Date.parse(expiry.replace(' ', 'T'));
+	return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function isWithinDays(time: number | undefined, days: number): boolean {
+	if (time == null || !Number.isFinite(time)) { return false; }
+	const diff = time - Date.now();
+	return diff > 0 && diff <= days * 24 * 60 * 60 * 1000;
+}
+
+/** 附加权益只并入现有 GLM 卡，不改变主配额进度条语义。 */
+function renderGlmExtrasSection(data: GlmServiceData): string {
+	const resetCards = data.extras?.resetCards;
+	const creditsPacks = data.extras?.creditsPacks;
+	if (!resetCards && !creditsPacks) return '';
+	const resetHtml = resetCards
+		? '<div class="glm-extra-item"><span class="glm-extra-label">5小时重置卡</span><span class="glm-extra-value">' + escapeHtml(formatResetCardLine(resetCards.fiveHourAvailable, resetCards.fiveHourNearestExpiry)) + '</span>' + renderUseResetCardButton(data.id, 'FIVE_HOUR', resetCards.fiveHourCards?.[0]) + '</div>' +
+			'<div class="glm-extra-item"><span class="glm-extra-label">每周重置卡</span><span class="glm-extra-value">' + escapeHtml(formatResetCardLine(resetCards.weekAvailable, resetCards.weekNearestExpiry)) + '</span>' + renderUseResetCardButton(data.id, 'WEEK', resetCards.weekCards?.[0]) + '</div>'
+		: '';
+	const activePack = creditsPacks ? formatActiveCreditsPack(creditsPacks) : undefined;
+	const creditsHtml = creditsPacks
+		? '<div class="glm-extra-item"><span class="glm-extra-label">加油包</span><span class="glm-extra-value">' + escapeHtml(formatCreditsPacks(creditsPacks)) + '</span></div>' +
+			(activePack ? '<div class="glm-extra-item"><span class="glm-extra-label">生效中加油包</span><span class="glm-extra-value">' + escapeHtml(activePack) + '</span></div>' : '')
+		: '';
+	const warnings: string[] = [];
+	if (resetCards && isWithinDays(parseExpiryTime(resetCards.fiveHourNearestExpiry), 7)) {
+		warnings.push(`5小时重置卡 ${resetCards.fiveHourNearestExpiry} 到期`);
+	}
+	if (resetCards && isWithinDays(parseExpiryTime(resetCards.weekNearestExpiry), 7)) {
+		warnings.push(`每周重置卡 ${resetCards.weekNearestExpiry} 到期`);
+	}
+	if (creditsPacks && isWithinDays(creditsPacks.nearestExpireTime, 7)) {
+		warnings.push(`加油包 ${fmtDateTime(new Date(creditsPacks.nearestExpireTime ?? 0))} 到期`);
+	}
+	const warningHtml = warnings.length > 0
+		? '<div class="glm-extra-item glm-extra-warning"><span class="glm-extra-label">临期提醒</span><span class="glm-extra-value">' + escapeHtml(warnings.join('；')) + '</span></div>'
+		: '';
+	return '<section class="glm-extras-section" aria-label="附加权益">' +
+		'<div class="glm-extras-title">附加权益</div>' +
+		'<div class="glm-extras-list">' + resetHtml + creditsHtml + warningHtml + '</div>' +
+		'</section>';
 }
 
 // ====== 图表与汇总 ======
 
 function getModelColor(modelName: string): string {
-	if (modelName === 'Token 消耗总量') return '#666';
+	if (modelName === 'Token 消耗总量' || modelName === '积分消耗总量') return '#666';
 	const colors: Record<string, string> = {
 		'GLM-5.1': '#4A90D9',
 		'GLM-5': '#4A90D9',
@@ -63,7 +151,9 @@ type ModelChartSeries = ModelUsageData['modelSeries'][number];
 type ToolChartSeries = ToolUsageData['toolSeries'][number];
 type GlmChartSeries = ModelChartSeries | ToolChartSeries;
 
-function renderGlmModelDetail(usage: ModelUsageData, range: TimeRange): string {
+function renderGlmModelDetail(usage: ModelUsageData, range: TimeRange, data: GlmServiceData | null): string {
+	const unitText = usage.unit === 'credits' ? '积分' : 'Token';
+	const totalName = unitText + '消耗总量';
 	let totalSeries: ModelChartSeries[] = [];
 	if (usage.modelSeries && usage.modelSeries.length > 0) {
 		const dataLen = usage.modelSeries[0].tokensUsage ? usage.modelSeries[0].tokensUsage.length : 0;
@@ -75,9 +165,9 @@ function renderGlmModelDetail(usage: ModelUsageData, range: TimeRange): string {
 			}
 			totalTokensUsage.push(sum);
 		}
-		totalSeries = [{ modelName: 'Token 消耗总量', tokensUsage: totalTokensUsage, totalTokens: usage.totalTokens }];
+		totalSeries = [{ modelName: totalName, tokensUsage: totalTokensUsage, totalTokens: usage.totalCredits ?? usage.totalTokens }];
 	}
-	const chart = renderGlmChart(usage.modelSeries.concat(totalSeries), usage.xTime, 'tokens', range);
+	const chart = renderGlmChart(usage.modelSeries.concat(totalSeries), usage.xTime, 'tokens', range, usage.unit);
 	const summaryItems = usage.modelSummary.map(m =>
 		'<div class="glm-summary-item">' +
 			'<span class="glm-summary-dot" style="background:' + getModelColor(m.modelName) + '"></span>' +
@@ -85,27 +175,53 @@ function renderGlmModelDetail(usage: ModelUsageData, range: TimeRange): string {
 			'<span class="glm-summary-value">' + fmtNum(m.totalTokens) + '</span>' +
 		'</div>',
 	).join('');
+	const totalValue = usage.totalCredits ?? usage.totalTokens;
 	const totalItem = '<div class="glm-summary-item">' +
-		'<span class="glm-summary-dot" style="background:' + getModelColor('Token 消耗总量') + '"></span>' +
-		'<span class="glm-summary-name">Token 消耗总量</span>' +
-		'<span class="glm-summary-value">' + fmtNum(usage.totalTokens) + '</span>' +
+		'<span class="glm-summary-dot" style="background:' + getModelColor(totalName) + '"></span>' +
+		'<span class="glm-summary-name">' + escapeHtml(totalName) + '</span>' +
+		'<span class="glm-summary-value">' + fmtNum(totalValue) + '</span>' +
 		'</div>';
-	return chart + '<div class="glm-summary-row">' + totalItem + summaryItems + '</div>';
+	const kpiItems: string[] = [];
+	if (usage.unit === 'credits') {
+		if (usage.cacheHitRate != null && Number.isFinite(usage.cacheHitRate)) {
+			kpiItems.push('Cache 命中率 ' + usage.cacheHitRate.toFixed(1) + '%');
+		}
+		const avgCredits = usage.avgCredits;
+		if (avgCredits != null && Number.isFinite(avgCredits)) {
+			kpiItems.push('日均积分 ' + fmtNum(avgCredits));
+		}
+		if (usage.totalCredits != null && Number.isFinite(usage.totalCredits)) {
+			kpiItems.push('总积分 ' + fmtNum(usage.totalCredits));
+		}
+		const weeklySlot = data?.slots.find(slot => slot.unit === 'credits' && slot.label.includes('每周'));
+		const weeklyRemaining = weeklySlot?.used != null && weeklySlot.limit != null
+			? Math.max(0, weeklySlot.limit - weeklySlot.used)
+			: undefined;
+		if (weeklyRemaining !== undefined && avgCredits != null && avgCredits > 0) {
+			const days = weeklyRemaining / avgCredits;
+			kpiItems.push('周额度预计可用 ' + (days < 1 ? '<1' : days.toFixed(1)) + ' 天');
+		}
+	}
+	const kpiHtml = kpiItems.length > 0
+		? '<div class="glm-kpi-row">' + kpiItems.map(item => '<span class="glm-kpi-item">' + escapeHtml(item) + '</span>').join('') + '</div>'
+		: '';
+	return chart + kpiHtml + '<div class="glm-summary-row">' + totalItem + summaryItems + '</div>';
 }
 
 function renderGlmToolDetail(usage: ToolUsageData, range: TimeRange): string {
-	const chart = renderGlmChart(usage.toolSeries, usage.xTime, 'calls', range);
+	const chart = renderGlmChart(usage.toolSeries, usage.xTime, 'calls', range, usage.unit);
+	const unitSuffix = usage.unit === 'credits' ? ' 积分' : ' 次';
 	const summaryItems = usage.toolSummary.map(t =>
 		'<div class="glm-summary-item">' +
 			'<span class="glm-summary-dot" style="background:' + getToolColor(t.toolCode) + '"></span>' +
 			'<span class="glm-summary-name">' + escapeHtml(t.toolName.replace(/\s*MCP$/, '')) + '</span>' +
-			'<span class="glm-summary-value">' + t.totalUsageCount + ' 次</span>' +
+			'<span class="glm-summary-value">' + fmtNum(t.totalUsageCount) + unitSuffix + '</span>' +
 		'</div>',
 	).join('');
 	return chart + '<div class="glm-summary-row">' + summaryItems + '</div>';
 }
 
-function renderGlmChart(series: GlmChartSeries[], xTime: string[], valueKey: 'tokens' | 'calls', range: TimeRange): string {
+function renderGlmChart(series: GlmChartSeries[], xTime: string[], valueKey: 'tokens' | 'calls', range: TimeRange, unit: 'tokens' | 'credits' | 'calls' = 'tokens'): string {
 	if (!series || series.length === 0 || !xTime || xTime.length === 0) {
 		return '<div class="glm-detail-empty" role="status">当前范围暂无可绘制的用量数据</div>';
 	}
@@ -150,7 +266,9 @@ function renderGlmChart(series: GlmChartSeries[], xTime: string[], valueKey: 'to
 		const y = padding.top + (i / 4) * chartH;
 		gridLines += '<line x1="' + padding.left + '" y1="' + y + '" x2="' + (width - padding.right) + '" y2="' + y + '" stroke="var(--vscode-panel-border)" stroke-width="0.5" opacity="0.3"/>';
 	}
-	const chartLabel = (valueKey === 'tokens' ? 'Token 用量' : '工具调用次数') + '折线图，' + RANGE_LABELS[range] + '；数值见下方汇总';
+	const chartLabel = (valueKey === 'tokens'
+		? unit === 'credits' ? '积分用量' : 'Token 用量'
+		: unit === 'credits' ? '工具积分消耗' : '工具调用次数') + '折线图，' + RANGE_LABELS[range] + '；数值见下方汇总';
 	const svg = '<svg class="glm-chart" viewBox="0 0 ' + width + ' ' + height + '" preserveAspectRatio="none" role="img" aria-label="' + chartLabel + '" focusable="false">' + gridLines + lines + '</svg>';
 	return '<div class="glm-chart-wrap">' + svg + '</div>';
 }
@@ -186,6 +304,7 @@ function isCurrentDetailBusy(state: GlmCardState): boolean {
 function renderGlmDetailSection(data: GlmServiceData, state: GlmCardState): string {
 	const id = escapeHtml(data.id);
 	const contentId = 'glm-detail-content-' + id;
+	const shouldAutoloadDay = state.subTab === 'day' && !getCurrentUsage(state) && !state.data?.detailStates?.day;
 	const mainTabs = (['model', 'tool'] as const).map(tab => {
 		const selected = state.mainTab === tab;
 		return '<button type="button" role="tab" class="glm-main-tab' + (selected ? ' active' : '') + '" id="glm-main-tab-' + id + '-' + tab + '" data-svc-id="' + id + '" data-tab="' + tab + '" data-focus-key="glm-main-' + id + '-' + tab + '" aria-selected="' + selected + '" aria-controls="' + contentId + '" tabindex="' + (selected ? '0' : '-1') + '">' + (tab === 'model' ? '模型用量' : '工具用量') + '</button>';
@@ -197,7 +316,7 @@ function renderGlmDetailSection(data: GlmServiceData, state: GlmCardState): stri
 	return '<section class="glm-detail-section" aria-label="使用详情">' +
 		'<div class="glm-main-tabs" role="tablist" aria-label="用量类型">' + mainTabs + '</div>' +
 		'<div class="glm-sub-tabs" role="tablist" aria-label="时间范围">' + subTabs + '</div>' +
-		'<div class="glm-detail-content" id="' + contentId + '" role="tabpanel" data-focus-key="glm-detail-' + id + '" aria-labelledby="' + getDetailLabelledBy(id, state) + '" aria-live="polite" aria-busy="' + isCurrentDetailBusy(state) + '" tabindex="0">' + renderGlmDetailContent(state) + '</div>' +
+		'<div class="glm-detail-content" id="' + contentId + '" role="tabpanel" data-focus-key="glm-detail-' + id + '" data-svc-id="' + id + '"' + (shouldAutoloadDay ? ' data-glm-autoload-day="1"' : '') + ' aria-labelledby="' + getDetailLabelledBy(id, state) + '" aria-live="polite" aria-busy="' + isCurrentDetailBusy(state) + '" tabindex="0">' + renderGlmDetailContent(state) + '</div>' +
 		'</section>';
 }
 
@@ -212,7 +331,7 @@ function renderGlmDetailContent(state: GlmCardState): string {
 	let usageHtml = '';
 	if (usage) {
 		usageHtml = state.mainTab === 'model'
-			? renderGlmModelDetail(usage as ModelUsageData, state.subTab)
+			? renderGlmModelDetail(usage as ModelUsageData, state.subTab, state.data)
 			: renderGlmToolDetail(usage as ToolUsageData, state.subTab);
 	} else if (detailState?.status === 'ok') {
 		usageHtml = '<div class="glm-detail-empty" role="status">当前范围暂无' + (state.mainTab === 'model' ? '模型' : '工具') + '用量数据</div>';
@@ -289,6 +408,20 @@ export function registerGlmCard(): void {
 		const subTab = target.closest<HTMLElement>('.glm-sub-tab');
 		if (subTab?.dataset.svcId && subTab.dataset.range) {
 			switchGlmSubTab(subTab.dataset.svcId, subTab.dataset.range as TimeRange);
+			return;
+		}
+		const useResetCard = target.closest<HTMLButtonElement>('.glm-use-reset-card');
+		if (useResetCard?.dataset.svcId && useResetCard.dataset.resetType && useResetCard.dataset.recordId) {
+			useResetCard.setAttribute('aria-disabled', 'true');
+			vscodeApi.postMessage({
+				command: 'useGlmResetCard',
+				data: {
+					serviceId: useResetCard.dataset.svcId,
+					resetType: useResetCard.dataset.resetType,
+					recordId: Number(useResetCard.dataset.recordId),
+					grantType: useResetCard.dataset.grantType,
+				},
+			});
 			return;
 		}
 		const retry = target.closest<HTMLButtonElement>('.glm-detail-retry');

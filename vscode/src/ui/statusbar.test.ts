@@ -2,6 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { StatusBar } from './statusbar';
 import { ServiceData } from '../core/types';
+import { GlmServiceData } from '../services/glm/types';
 
 function mkData(id: string, name = id): ServiceData {
 	return { id, name, kind: 'test', slots: [], updatedAt: Date.now() };
@@ -142,5 +143,51 @@ describe('StatusBar staleError 提示', () => {
 
 		expect(tooltip).not.toContain('数据过期 · 刷新失败');
 		expect(tooltip).not.toContain('当前显示上次成功数据');
+	});
+});
+
+describe('StatusBar GLM tooltip 附加权益', () => {
+	it('显示重置卡/加油包，并使用完整重置时间格式', () => {
+		const chunks: string[] = [];
+		vi.spyOn(vscode.MarkdownString.prototype, 'appendMarkdown').mockImplementation(function (this: vscode.MarkdownString, markdown) {
+			chunks.push(markdown);
+			return this;
+		});
+		trackStatusBarItems();
+
+		const resetAt = new Date(2026, 11, 27, 21, 5, 10).getTime();
+		const data: GlmServiceData = {
+			id: 'glm',
+			name: 'GLM',
+			kind: 'glm',
+			updatedAt: resetAt,
+			slots: [{ label: '每5小时积分', percent: 42, used: 5040, limit: 12000, resetsAt: resetAt }],
+			extras: {
+				resetCards: {
+					fiveHourAvailable: 3,
+					weekAvailable: 2,
+					fiveHourNearestExpiry: '2026-12-27 23:59:59',
+					weekNearestExpiry: '2026-12-28 23:59:59',
+				},
+				creditsPacks: {
+					remaining: 8400,
+					total: 60000,
+					packs: 1,
+					unusedPacks: 1,
+					nearestExpireTime: resetAt,
+				},
+			},
+		};
+
+		const bar = new StatusBar();
+		bar.feed(data);
+		bar.flush();
+		const tooltip = chunks.join('');
+
+		expect(tooltip).toContain('最近更新: 2026-12-27 21:05:10');
+		expect(tooltip).toContain('*重置时间: 2026-12-27 21:05:10');
+		expect(tooltip).toContain('5小时重置卡: 3 张 · 有效至 2026\\-12\\-27 23:59:59');
+		expect(tooltip).toContain('每周重置卡: 2 张 · 有效至 2026\\-12\\-28 23:59:59');
+		expect(tooltip).toContain('加油包: 8\\.4K / 60\\.0K 积分 · 1 个包 · 最近到期 2026\\-12\\-27 21:05:10');
 	});
 });

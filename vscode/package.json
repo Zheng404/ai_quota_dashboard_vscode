@@ -105,6 +105,18 @@
           "minimum": 0,
           "description": "AFK 检测阈值（秒）。用户无操作超过此时长后暂停自动刷新。设为 0 禁用 AFK 检测。",
           "order": 3
+        },
+        "aiQuotaDashboard.glmOrganizationId": {
+          "type": "string",
+          "default": "",
+          "description": "可选：GLM 新组织账号的 Bigmodel-Organization 请求头。仅当 type=1 仍返回空数据时填写。",
+          "order": 4
+        },
+        "aiQuotaDashboard.glmProjectId": {
+          "type": "string",
+          "default": "",
+          "description": "可选：GLM 新组织账号的 Bigmodel-Project 请求头。需与 glmOrganizationId 同时填写。",
+          "order": 5
         }
       }
     }

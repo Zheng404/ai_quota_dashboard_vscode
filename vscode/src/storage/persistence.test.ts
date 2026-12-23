@@ -469,6 +469,23 @@ describe('saveHistory', () => {
 		expect(stored['glm-1'][0].tokens).toBe(87);
 	});
 
+	it('主槽 unit=credits（GLM CREDIT_LIMIT 场景）时数据点打标 credits', async () => {
+		const ctx = createMockContext();
+		const data: ServiceData = {
+			id: 'glm-credit',
+			name: 'GLM',
+			kind: 'glm',
+			slots: [{ label: '每5小时积分', percent: 42, used: 5040, limit: 12000, unit: 'credits' }],
+			updatedAt: Date.now(),
+		};
+
+		await saveHistory(ctx, new Map([['glm-credit', data]]));
+		const stored = ctx.globalState.get('aiQuotaDashboard.history', {}) as Record<string, UsagePoint[]>;
+		expect(stored['glm-credit']).toHaveLength(1);
+		expect(stored['glm-credit'][0].kind).toBe('credits');
+		expect(stored['glm-credit'][0].tokens).toBe(5040);
+	});
+
 	it('语义打标变化（tokens → percent）时即使数值相同也记录新点', async () => {
 		const ctx = createMockContext();
 		const base: Omit<ServiceData, 'slots'> = { id: 'svc', name: 'Svc', kind: 'test', updatedAt: Date.now() };

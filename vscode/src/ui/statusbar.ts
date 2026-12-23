@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { ServiceData } from '../core/types';
 import { fmtNum } from '../core/format';
 import { getDescriptor } from '../services/registry';
-import { fullCountdown, svcColor, escapeMarkdown, StatusBarRenderer } from './statusBarRenderer';
+import { fullCountdown, svcColor, escapeMarkdown, formatDateTime, unitLabel, StatusBarRenderer } from './statusBarRenderer';
 
 /** 状态栏 - 每个服务一个 StatusBarItem，独立着色 */
 export class StatusBar {
@@ -176,7 +176,10 @@ export class StatusBar {
 	) {
 		const segments = renderer.filterSlots(data);
 		if (segments.length === 0) {
-			item.hide();
+			item.text = `${data.name}: -`;
+			item.color = new vscode.ThemeColor('descriptionForeground');
+			item.tooltip = this.buildTooltip(data);
+			item.show();
 			return;
 		}
 
@@ -236,7 +239,7 @@ export class StatusBar {
 			}
 		}
 
-		md.appendMarkdown(`最近更新: ${new Date(d.updatedAt).toLocaleString()}\n\n`);
+		md.appendMarkdown(`最近更新: ${formatDateTime(d.updatedAt)}\n\n`);
 		if (d.staleError) {
 			md.appendMarkdown(`*数据过期 · 刷新失败*\n\n`);
 			md.appendMarkdown(`*当前显示上次成功数据 · ${escapeMarkdown(d.staleError)}*\n\n`);
@@ -251,18 +254,30 @@ export class StatusBar {
 			}
 
 			const pct = q.percent.toFixed(0);
-			md.appendMarkdown(`**${escapeMarkdown(q.label)}** **${pct}%** 已使用\n\n`);
+			const usageText = q.used != null && q.limit != null
+				? ` · 已用 ${fmtNum(q.used)} / ${fmtNum(q.limit)} ${unitLabel(q.unit)}`
+				: '';
+			md.appendMarkdown(`**${escapeMarkdown(q.label)}** **${pct}%** 已使用${usageText}  \n`);
 
 			const filled = Number.isFinite(q.percent) ? Math.max(0, Math.min(20, Math.round((q.percent / 100) * 20))) : 0;
 			const bar = '█'.repeat(filled) + '░'.repeat(20 - filled);
-			md.appendMarkdown(`${bar}\n\n`);
-
-			if (q.used != null && q.limit != null) {
-				md.appendMarkdown(`已使用: ${fmtNum(q.used)} \u00a0\u00a0\u00a0\u00a0 总额度: ${fmtNum(q.limit)}\n\n`);
-			}
-
-			if (q.resetsAt) {
-				md.appendMarkdown(`*重置时间: ${fullCountdown(q.resetsAt)}*\n\n`);
+			const resetText = q.resetsAt
+				? (() => {
+					const countdown = fullCountdown(q.resetsAt);
+					const countdownSuffix = countdown === 'N/A'
+						? ''
+						: countdown === '已用完'
+							? '（已用完）'
+							: `（${countdown}后）`;
+					return `重置时间: ${formatDateTime(q.resetsAt)}${countdownSuffix}`;
+				})()
+				: '';
+			// Markdown 单个换行会被折叠成空格；行尾两个空格才是 VSCode tooltip 的硬换行。
+			md.appendMarkdown(`${bar}  \n`);
+			if (resetText) {
+				md.appendMarkdown(`*${resetText}*  \n\n`);
+			} else {
+				md.appendMarkdown(`\n`);
 			}
 		}
 

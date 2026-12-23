@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { ServiceData, getColorLevel, ColorLevel } from '../core/types';
+import { ServiceData, UsageUnit, getColorLevel, ColorLevel } from '../core/types';
 
 // ==================== 共享工具函数 ====================
 
@@ -14,6 +14,15 @@ export function escapeMarkdown(text: string): string {
 		.replace(/([`*_{}\[\]()#+\-.!|<>~])/g, '\\$1');
 }
 
+/** 格式化本地日期时间为 YYYY-MM-DD HH:mm:ss；非法/缺失值返回 N/A。 */
+export function formatDateTime(ts?: number): string {
+	if (ts == null || !Number.isFinite(ts)) return 'N/A';
+	const d = new Date(ts);
+	if (Number.isNaN(d.getTime())) return 'N/A';
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 export function compactCountdown(ts?: number): string {
 	if (!ts) return '';
 	const diff = ts - Date.now();
@@ -24,6 +33,16 @@ export function compactCountdown(ts?: number): string {
 	if (days >= 1) return `${days.toFixed(1)}d`;
 	if (hrs >= 1) return `${hrs.toFixed(1)}h`;
 	return `${mins}m`;
+}
+
+export function unitLabel(unit?: UsageUnit): string {
+	switch (unit) {
+		case 'credits': return '积分';
+		case 'calls': return '次';
+		case 'percent': return '%';
+		case 'tokens':
+		default: return 'Token';
+	}
 }
 
 export function fullCountdown(ts?: number): string {
@@ -69,6 +88,8 @@ export interface TooltipQuotaLine {
 	used?: number;
 	limit?: number;
 	resetsAt?: number;
+	/** 数值单位；缺省时按旧 tokens/percent 兼容展示。 */
+	unit?: UsageUnit;
 	/** 是否用分割线与前一项分隔 */
 	dividerBefore?: boolean;
 }

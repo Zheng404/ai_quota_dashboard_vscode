@@ -1,35 +1,45 @@
 import { URL } from 'url';
+import { createHash } from 'crypto';
+import { workspace } from 'vscode';
 import { DetailProvider, ProviderLogger, QuotaProvider, safeErrorMessage } from '../types';
 import { QuotaSlot, UsagePoint } from '../../core/types';
-import { getJson } from '../../core/fetch';
+import { getJson, postJson } from '../../core/fetch';
 import type { HttpError } from '../../core/fetch';
 import { ServiceData } from '../../core/types';
-import { GlmServiceData, ModelUsageData, ToolUsageData, TimeRange } from './types';
+import { GLM_SLOT_LABELS } from './constants';
+import { GlmCreditsPackInfo, GlmCreditsPackOrderInfo, GlmResetCardInfo, GlmResetCardItemInfo, GlmServiceData, GlmSubscriptionInfo, ModelUsageData, ToolUsageData, TimeRange } from './types';
 
 // ========== 原始数据接口定义 ==========
 
-/** 用量统计 - 限额项 */
+/** 用量统计 - 限额项；新版积分制套餐会返回 CREDIT_LIMIT，未知类型只允许跳过单条，不允许拖垮整体解析。 */
 interface RawLimit {
-	type: 'TOKENS_LIMIT' | 'TIME_LIMIT';
+	type: 'TOKENS_LIMIT' | 'CREDIT_LIMIT' | 'TIME_LIMIT' | (string & {});
 	unit: number;
 	number: number;
-	percentage: number;
+	percentage?: number;
 	nextResetTime: number;
-	// TIME_LIMIT 特有
+	// TIME_LIMIT / CREDIT_LIMIT 可能带绝对计数；注意 usage 是上限，currentValue 是已用。
 	usage?: number;
 	currentValue?: number;
 	remaining?: number;
 	usageDetails?: { modelCode: string; usage: number }[];
 }
 
+/** 用量统计 data 层；套餐名在新旧响应里可能落在不同字段。 */
+interface RawQuotaData {
+	limits?: RawLimit[];
+	level?: string;
+	planName?: string;
+	plan?: string;
+	plan_type?: string;
+	packageName?: string;
+}
+
 /** 用量统计 - 根响应 */
 interface QuotaLimitResponse {
 	code: number;
 	msg: string;
-	data?: {
-		limits: RawLimit[];
-		level: string;
-	};
+	data?: RawQuotaData;
 	success: boolean;
 }
 
@@ -103,6 +113,92 @@ interface SubscriptionResponse {
 	success: boolean;
 }
 
+/** 重置卡 - 单项；available=false 表示已用或过期。 */
+interface ResetCardItem {
+	recordId?: number;
+	expireTime?: string;
+	available?: boolean;
+	grantType?: string;
+}
+
+/** 重置卡 - 根响应；customerId 可能超出 JS 安全整数，这里不读取。 */
+interface ResetCardsResponse {
+	code: number;
+	msg: string;
+	data?: {
+		targetType?: string;
+		lastFiveHourResetTime?: string;
+		lastWeekResetTime?: string;
+		fiveHourResets?: ResetCardItem[];
+		weekResets?: ResetCardItem[];
+	};
+	success: boolean;
+}
+
+/** 加油包余额 - 根响应。 */
+interface CreditsPackRemainingResponse {
+	code: number;
+	msg: string;
+	data?: {
+		remainingPercent?: unknown;
+		totalBalance?: unknown;
+		totalMagnitude?: unknown;
+		packageCount?: unknown;
+		unusedPackCount?: unknown;
+		nearestExpireTime?: unknown;
+	};
+	success: boolean;
+}
+
+/** 加油包订单 - 单项。 */
+interface CreditsPackOrderItem {
+	orderId?: string;
+	productName?: string;
+	totalQuota?: unknown;
+	usedQuota?: unknown;
+	effectiveTime?: string;
+	expireTime?: string;
+	inUse?: boolean;
+	displayStatus?: string | null;
+	refundable?: boolean;
+}
+
+/** 加油包订单 - 根响应；ACTIVE/HISTORY 均按数组容错解析。 */
+interface CreditsPackOrdersResponse {
+	code: number;
+	msg: string;
+	data?: unknown;
+	success: boolean;
+}
+
+/** 新 credit-usage 用量详情 - 宽容结构；字段缺失时回落旧 model/tool 接口。 */
+interface CreditUsageDetailResponse {
+	code: number;
+	msg: string;
+	data?: {
+		x_time?: string[];
+		tokensUsage?: (number | null)[];
+		creditsUsage?: (number | null)[];
+		modelCallCount?: (number | null)[];
+		mcpCallCount?: (number | null)[];
+		modelSummaryList?: { modelName?: string; totalTokens?: unknown; totalCredits?: unknown; sortOrder?: number }[];
+		toolSummaryList?: { toolCode?: string; toolName?: string; totalUsageCount?: unknown; totalCredits?: unknown; sortOrder?: number }[];
+		modelDataList?: { modelName?: string; sortOrder?: number; tokensUsage?: (number | null)[]; creditsUsage?: (number | null)[]; totalTokens?: unknown; totalCredits?: unknown }[];
+		toolDataList?: { toolCode?: string; toolName?: string; sortOrder?: number; usageCount?: (number | null)[]; mcpCallCount?: (number | null)[]; totalUsageCount?: unknown; totalCredits?: unknown }[];
+		totalUsage?: {
+			totalTokensUsage?: unknown;
+			totalCreditsUsage?: unknown;
+			totalModelCallCount?: unknown;
+			totalMcpCallCount?: unknown;
+			cacheHitRate?: unknown;
+			avgCredits?: unknown;
+		};
+		summary?: { cacheHitRate?: unknown; totalCredits?: unknown; avgCredits?: unknown };
+		granularity?: string;
+	};
+	success: boolean;
+}
+
 // ========== 工具函数（导出供外部使用）==========
 
 /** 从 URL 提取域名 */
@@ -115,17 +211,36 @@ export function extractDomain(url: string): string {
 	}
 }
 
-function formatDateTime(d: Date): string {
-	const pad = (n: number) => String(n).padStart(2, '0');
-	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+function pad2(n: number): string {
+	return String(n).padStart(2, '0');
 }
 
-/** 构建时间范围查询参数 */
-export function buildTimeRangeQuery(days: number): string {
-	const now = new Date();
-	const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1, 0, 0, 0);
-	const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
-	const qs = `?startTime=${encodeURIComponent(formatDateTime(start))}&endTime=${encodeURIComponent(formatDateTime(end))}`;
+/** GLM monitor 接口按 Asia/Shanghai 解释请求边界与 x_time；中国标准时固定 UTC+8，无夏令时。 */
+function formatShanghaiDateTime(ms: number): string {
+	const d = new Date(ms + SHANGHAI_OFFSET_MS);
+	return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
+}
+
+/** 把 GLM 返回的 yyyy-MM-dd[ HH:mm:ss] 字符串按东八区解析为毫秒时间戳。 */
+function parseGlmDateTime(value: string): number | undefined {
+	const text = String(value ?? '').trim();
+	const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(text);
+	if (m) {
+		const wall = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0));
+		return wall - SHANGHAI_OFFSET_MS;
+	}
+	const parsed = Date.parse(text);
+	return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/** 构建时间范围查询参数（固定 GLM 的 Asia/Shanghai 口径，避免本机时区错位）。 */
+export function buildTimeRangeQuery(days: number, now = Date.now()): string {
+	const shanghaiNow = new Date(now + SHANGHAI_OFFSET_MS);
+	const startWall = Date.UTC(shanghaiNow.getUTCFullYear(), shanghaiNow.getUTCMonth(), shanghaiNow.getUTCDate() - days + 1, 0, 0, 0);
+	const endWall = Date.UTC(shanghaiNow.getUTCFullYear(), shanghaiNow.getUTCMonth(), shanghaiNow.getUTCDate(), 23, 59, 59);
+	const qs = `?startTime=${encodeURIComponent(formatShanghaiDateTime(startWall - SHANGHAI_OFFSET_MS))}&endTime=${encodeURIComponent(formatShanghaiDateTime(endWall - SHANGHAI_OFFSET_MS))}`;
 	return qs;
 }
 
@@ -140,27 +255,89 @@ export function daysToRange(days: number): TimeRange {
 
 /**
  * 解析用量统计限额
- * 根据 unit/number 字段判断配额类型，不依赖数组顺序：
- * - TOKENS_LIMIT, unit=3, number=5 → 每5小时额度
- * - TOKENS_LIMIT, unit=6, number=1 → 每周额度
- * - TIME_LIMIT, unit=5, number=1 → MCP 每月额度
+ * 根据 type/unit/number 字段判断配额类型，不依赖数组顺序：
+ * - TOKENS_LIMIT / CREDIT_LIMIT, unit=3, number=5 → 5 小时窗口
+ * - TOKENS_LIMIT / CREDIT_LIMIT, unit=6, number=1 → 每周窗口
+ * - TIME_LIMIT → MCP 每月额度；新版积分制套餐使用 CREDIT_LIMIT，字段语义相同。
  */
 export const GLM_DEFAULT_ENDPOINT = 'https://open.bigmodel.cn';
 
-function getGlmQuotaLabel(item: RawLimit): string {
-	if (item.type === 'TOKENS_LIMIT') {
-		// unit=3 表示小时，number=5 表示每5小时
-		if (item.unit === 3 && item.number === 5) {
-			return '每5小时额度';
-		}
-		// unit=6 表示周，number=1 表示每周
-		if (item.unit === 6 && item.number === 1) {
-			return '每周额度';
-		}
-		return `额度 (${item.number}${getTimeUnitLabel(item.unit)})`;
+// 进程内运行时缓存：不落盘、不进入日志，只用于减少未文档化接口的重复探测。
+const quotaPlanTypeCache = new Map<string, { planType: 1; at: number }>();
+const creditUsageNegativeCache = new Map<string, number>();
+const creditUsageDisabledCache = new Map<string, number>();
+const QUOTA_PLAN_TYPE_TTL_MS = 24 * 60 * 60 * 1000;
+const CREDIT_USAGE_NEGATIVE_TTL_MS = 10 * 60 * 1000;
+const CREDIT_USAGE_DISABLED_TTL_MS = 24 * 60 * 60 * 1000;
+
+function authCacheKey(headers: Record<string, string>): string {
+	return createHash('sha256').update(headers.Authorization ?? '').digest('hex');
+}
+
+/** 可选的新组织账号上下文；只有两个 ID 都填写时才附加，避免半套组织头导致空 data。 */
+export function buildGlmHeaders(apiKey: string): Record<string, string> {
+	const headers: Record<string, string> = { 'Authorization': `Bearer ${apiKey.trim()}` };
+	const config = workspace.getConfiguration('aiQuotaDashboard');
+	const organizationId = String(config.get<string>('glmOrganizationId', '') ?? '').trim();
+	const projectId = String(config.get<string>('glmProjectId', '') ?? '').trim();
+	if (organizationId && projectId) {
+		headers['Bigmodel-Organization'] = organizationId;
+		headers['Bigmodel-Project'] = projectId;
 	}
-	if (item.type === 'TIME_LIMIT') {
-		return 'MCP 每月额度';
+	return headers;
+}
+
+function isCreditUsageDisabled(headers: Record<string, string>): boolean {
+	const at = creditUsageDisabledCache.get(authCacheKey(headers));
+	return at !== undefined && Date.now() - at < CREDIT_USAGE_DISABLED_TTL_MS;
+}
+
+type GlmLimitKind = 'tokens' | 'credits' | 'time' | 'unknown';
+type GlmLimitWindow = 'five-hour' | 'weekly' | 'monthly-tools' | 'unknown';
+
+interface GlmLimitClassification {
+	kind: GlmLimitKind;
+	window: GlmLimitWindow;
+	tokenLike: boolean;
+}
+
+function classifyLimitKind(type: string): GlmLimitKind {
+	const normalized = type.trim().toUpperCase();
+	if (normalized === 'TOKENS_LIMIT') { return 'tokens'; }
+	if (normalized === 'CREDIT_LIMIT') { return 'credits'; }
+	if (normalized === 'TIME_LIMIT') { return 'time'; }
+	return 'unknown';
+}
+
+function classifyGlmLimit(item: RawLimit): GlmLimitClassification {
+	const kind = classifyLimitKind(item.type);
+	if (kind === 'time') {
+		return { kind, window: 'monthly-tools', tokenLike: false };
+	}
+	if (kind === 'tokens' || kind === 'credits') {
+		const window: GlmLimitWindow =
+			item.unit === 3 && item.number === 5 ? 'five-hour'
+				: item.unit === 6 && item.number === 1 ? 'weekly'
+					: 'unknown';
+		return { kind, window, tokenLike: true };
+	}
+	return { kind, window: 'unknown', tokenLike: false };
+}
+
+function getGlmQuotaLabel(item: RawLimit, cls: GlmLimitClassification = classifyGlmLimit(item)): string {
+	if (cls.window === 'five-hour') {
+		return cls.kind === 'credits' ? GLM_SLOT_LABELS.FIVE_HOUR_CREDITS : GLM_SLOT_LABELS.FIVE_HOUR;
+	}
+	if (cls.window === 'weekly') {
+		return cls.kind === 'credits' ? GLM_SLOT_LABELS.WEEKLY_CREDITS : GLM_SLOT_LABELS.WEEKLY;
+	}
+	if (cls.window === 'monthly-tools') {
+		return GLM_SLOT_LABELS.MCP_MONTHLY;
+	}
+	if (cls.tokenLike) {
+		const unitLabel = getTimeUnitLabel(item.unit);
+		const prefix = cls.kind === 'credits' ? '积分额度' : '额度';
+		return unitLabel ? `${prefix} (${item.number}${unitLabel})` : prefix;
 	}
 	return '未知额度';
 }
@@ -174,11 +351,43 @@ function getTimeUnitLabel(unit: number): string {
 	}
 }
 
+function toFiniteNumber(value: unknown): number | undefined {
+	if (typeof value === 'number') { return Number.isFinite(value) ? value : undefined; }
+	if (typeof value === 'string' && value.trim() !== '') {
+		const n = Number(value);
+		return Number.isFinite(n) ? n : undefined;
+	}
+	return undefined;
+}
+
 /** 把百分比规范化为 [0,100] 的有限数，NaN/null/undefined 归 0 */
 function clampPercent(value: number | undefined | null): number {
-	const n = typeof value === 'number' ? value : Number(value);
-	if (!Number.isFinite(n)) { return 0; }
+	const n = toFiniteNumber(value);
+	if (n === undefined) { return 0; }
 	return Math.max(0, Math.min(100, n));
+}
+
+/** percentage 缺失时，用 currentValue/usage 兜底；usage 是窗口上限，currentValue 是已用。 */
+function resolveLimitPercent(item: RawLimit): number {
+	const explicit = toFiniteNumber(item.percentage);
+	if (explicit !== undefined) { return clampPercent(explicit); }
+	const usage = toFiniteNumber(item.usage);
+	const current = toFiniteNumber(item.currentValue);
+	if (usage !== undefined && usage > 0 && current !== undefined) {
+		return clampPercent((current / usage) * 100);
+	}
+	return 0;
+}
+
+function resolveLimitCounters(item: RawLimit, cls: GlmLimitClassification): Pick<QuotaSlot, 'used' | 'limit'> {
+	if (cls.kind === 'time' || cls.tokenLike) {
+		const used = toFiniteNumber(item.currentValue);
+		const limit = toFiniteNumber(item.usage);
+		if (used !== undefined || limit !== undefined) {
+			return { used, limit };
+		}
+	}
+	return { used: undefined, limit: undefined };
 }
 
 /** 校验时间戳并防御性转换：GLM 接口 nextResetTime 单位不稳定（历史为秒，现为毫秒），
@@ -188,30 +397,35 @@ export function sanitizeTimestamp(value: number | undefined | null): number | un
 	return value < 1e12 ? value * 1000 : value;
 }
 
-export function parseLimits(raw: { limits?: RawLimit[]; level?: string }): { slots: QuotaSlot[]; level?: string } {
-	const limits = raw.limits ?? [];
+function isNonEmptyString(value: unknown): value is string {
+	return typeof value === 'string' && value.trim().length > 0;
+}
+
+/** 套餐档位/名称 fallback：level 优先，兼容新版 planName/plan/plan_type/packageName。 */
+function pickPlanLabel(raw: RawQuotaData): string | undefined {
+	const candidates = [raw.level, raw.planName, raw.plan, raw.plan_type, raw.packageName];
+	const hit = candidates.find(isNonEmptyString);
+	return hit?.trim();
+}
+
+export function parseLimits(raw: RawQuotaData): { slots: QuotaSlot[]; level?: string } {
+	const limits = Array.isArray(raw.limits) ? raw.limits : [];
 	const slots: QuotaSlot[] = [];
 
 	for (const item of limits) {
-		if (item.type === 'TOKENS_LIMIT') {
-			slots.push({
-				label: getGlmQuotaLabel(item),
-				percent: clampPercent(item.percentage),
-				used: undefined,
-				limit: undefined,
-				resetsAt: sanitizeTimestamp(item.nextResetTime),
-			});
-		} else if (item.type === 'TIME_LIMIT') {
-			slots.push({
-				label: getGlmQuotaLabel(item),
-				percent: clampPercent(item.percentage),
-				used: item.currentValue,
-				limit: item.usage,
-				resetsAt: sanitizeTimestamp(item.nextResetTime),
-			});
-		}
+		if (!item || typeof item !== 'object') { continue; }
+		const cls = classifyGlmLimit(item);
+		// 未知 limit type 只跳过该条；上游新增窗口编码时，token/credit 未知 unit 仍以通用文案保留可见。
+		if (cls.kind === 'unknown') { continue; }
+		slots.push({
+			label: getGlmQuotaLabel(item, cls),
+			percent: resolveLimitPercent(item),
+			...resolveLimitCounters(item, cls),
+			unit: cls.kind === 'credits' ? 'credits' : cls.kind === 'time' ? 'calls' : 'tokens',
+			resetsAt: sanitizeTimestamp(item.nextResetTime),
+		});
 	}
-	return { slots, level: raw.level };
+	return { slots, level: pickPlanLabel(raw) };
 }
 
 /**
@@ -219,15 +433,94 @@ export function parseLimits(raw: { limits?: RawLimit[]; level?: string }): { slo
  * 从 data 数组中找 inCurrentPeriod === true 的项，返回 nextRenewTime
  */
 export function parseSubscription(raw: SubscriptionResponse): string | undefined {
-	if (raw.code !== 200 || !raw.success || !raw.data || raw.data.length === 0) {
+	const info = parseSubscriptionInfo(raw);
+	return info?.nextRenewTime;
+}
+
+/** 解析当前订阅摘要；保留 productName/status，便于状态栏和卡片完善信息。 */
+export function parseSubscriptionInfo(raw: SubscriptionResponse): GlmSubscriptionInfo | undefined {
+	if (raw.code !== 200 || !raw.success || !Array.isArray(raw.data) || raw.data.length === 0) {
 		return undefined;
 	}
-	const active = raw.data.find(item => item.inCurrentPeriod);
-	const nextRenewTime = active?.nextRenewTime;
-	if (!nextRenewTime || isNaN(new Date(nextRenewTime).getTime())) {
+	const active = raw.data.find(item => item.inCurrentPeriod) ?? raw.data[0];
+	if (!active) { return undefined; }
+	const nextRenewTime = active.nextRenewTime && !isNaN(new Date(active.nextRenewTime).getTime())
+		? active.nextRenewTime
+		: undefined;
+	return {
+		productName: isNonEmptyString(active.productName) ? active.productName.trim() : undefined,
+		status: isNonEmptyString(active.status) ? active.status.trim() : undefined,
+		nextRenewTime,
+	};
+}
+
+function availableResetCount(items: ResetCardItem[] | undefined): number {
+	return (items ?? []).filter(item => item && item.available === true).length;
+}
+
+/** 可用重置卡按 expireTime 字典序取最近有效期；接口固定为 yyyy-MM-dd HH:mm:ss 时字典序即时间序。 */
+function nearestResetExpiry(items: ResetCardItem[] | undefined): string | undefined {
+	return availableResetItems(items)[0]?.expireTime;
+}
+
+function availableResetItems(items: ResetCardItem[] | undefined): GlmResetCardItemInfo[] {
+	return (items ?? [])
+		.filter(item => item && item.available === true && typeof item.recordId === 'number' && Number.isFinite(item.recordId))
+		.map(item => ({
+			recordId: item.recordId as number,
+			expireTime: isNonEmptyString(item.expireTime) ? item.expireTime.trim() : undefined,
+			grantType: isNonEmptyString(item.grantType) ? item.grantType.trim() : undefined,
+		}))
+		.sort((a, b) => String(a.expireTime ?? '').localeCompare(String(b.expireTime ?? '')));
+}
+
+/** 解析重置卡库存；只读展示，不触发 POST use。 */
+export function parseResetCards(raw: ResetCardsResponse): GlmResetCardInfo | undefined {
+	if (raw.code !== 200 || !raw.success || !raw.data) { return undefined; }
+	const data = raw.data;
+	return {
+		fiveHourAvailable: availableResetCount(data.fiveHourResets),
+		weekAvailable: availableResetCount(data.weekResets),
+		fiveHourCards: availableResetItems(data.fiveHourResets),
+		weekCards: availableResetItems(data.weekResets),
+		fiveHourNearestExpiry: nearestResetExpiry(data.fiveHourResets),
+		weekNearestExpiry: nearestResetExpiry(data.weekResets),
+		lastFiveHourResetTime: isNonEmptyString(data.lastFiveHourResetTime) ? data.lastFiveHourResetTime.trim() : undefined,
+		lastWeekResetTime: isNonEmptyString(data.lastWeekResetTime) ? data.lastWeekResetTime.trim() : undefined,
+	};
+}
+
+/** 解析加油包余额；无包时返回 0 计数而不是错误。 */
+export function parseCreditsPackBalance(raw: CreditsPackRemainingResponse): GlmCreditsPackInfo | undefined {
+	if (raw.code !== 200 || !raw.success || !raw.data) { return undefined; }
+	const data = raw.data;
+	const remaining = toFiniteNumber(data.totalBalance);
+	const total = toFiniteNumber(data.totalMagnitude);
+	const packs = toFiniteNumber(data.packageCount);
+	const unusedPacks = toFiniteNumber(data.unusedPackCount);
+	const nearestRaw = toFiniteNumber(data.nearestExpireTime);
+	const nearestExpireTime = nearestRaw === undefined ? undefined : sanitizeTimestamp(nearestRaw);
+	if (remaining === undefined && total === undefined && packs === undefined && unusedPacks === undefined && nearestExpireTime === undefined) {
 		return undefined;
 	}
-	return nextRenewTime;
+	return { remaining, total, packs, unusedPacks, nearestExpireTime };
+}
+
+/** 解析加油包订单；tab=ACTIVE/HISTORY 都由调用方控制。 */
+export function parseCreditsPackOrders(raw: CreditsPackOrdersResponse): GlmCreditsPackOrderInfo[] | undefined {
+	if (raw.code !== 200 || !raw.success || !Array.isArray(raw.data)) { return undefined; }
+	return raw.data
+		.filter((item): item is CreditsPackOrderItem => Boolean(item) && typeof item === 'object')
+		.map(item => ({
+			orderId: isNonEmptyString(item.orderId) ? item.orderId.trim() : undefined,
+			productName: isNonEmptyString(item.productName) ? item.productName.trim() : undefined,
+			totalQuota: toFiniteNumber(item.totalQuota),
+			usedQuota: toFiniteNumber(item.usedQuota),
+			effectiveTime: isNonEmptyString(item.effectiveTime) ? item.effectiveTime.trim() : undefined,
+			expireTime: isNonEmptyString(item.expireTime) ? item.expireTime.trim() : undefined,
+			inUse: item.inUse === true,
+			refundable: item.refundable === true,
+		}));
 }
 
 /** 解析模型用量数据 */
@@ -239,8 +532,8 @@ export function parseModelUsage(raw: NonNullable<ModelUsageResponse['data']>): M
 	// 构建历史数据点
 	const history: UsagePoint[] = [];
 	for (let i = 0; i < xs.length; i++) {
-		const ts = new Date(xs[i]).getTime();
-		if (isNaN(ts)) {
+		const ts = parseGlmDateTime(xs[i]);
+		if (ts === undefined) {
 			continue;
 		}
 		history.push({
@@ -274,8 +567,8 @@ function parseToolUsage(raw: NonNullable<ToolUsageResponse['data']>): ToolUsageD
 	// 构建历史数据点 - 用 calls 字段存总工具调用次数
 	const history: UsagePoint[] = [];
 	for (let i = 0; i < xs.length; i++) {
-		const ts = new Date(xs[i]).getTime();
-		if (isNaN(ts)) {
+		const ts = parseGlmDateTime(xs[i]);
+		if (ts === undefined) {
 			continue;
 		}
 		history.push({
@@ -296,6 +589,140 @@ function parseToolUsage(raw: NonNullable<ToolUsageResponse['data']>): ToolUsageD
 			usageCount: t.usageCount,
 			totalUsageCount: t.totalUsageCount,
 		})) ?? [],
+		xTime: xs,
+	};
+}
+
+// ========== credit-usage（V3 积分口径，旧接口 fallback）=========
+
+function firstFiniteNumber(...values: unknown[]): number | undefined {
+	for (const value of values) {
+		const n = toFiniteNumber(value);
+		if (n !== undefined) { return n; }
+	}
+	return undefined;
+}
+
+function sumSeries(values: (number | null)[] | undefined): number | undefined {
+	if (!values || values.length === 0) { return undefined; }
+	let sum = 0;
+	let seen = false;
+	for (const value of values) {
+		const n = toFiniteNumber(value);
+		if (n !== undefined) { sum += n; seen = true; }
+	}
+	return seen ? sum : undefined;
+}
+
+/** 新积分模型详情：有 credits 口径才接管，否则返回 undefined 走旧接口。 */
+function parseCreditModelUsage(raw: CreditUsageDetailResponse['data']): ModelUsageData | undefined {
+	if (!raw) { return undefined; }
+	const xs = raw.x_time ?? [];
+	const creditSeries = raw.creditsUsage ?? [];
+	const tokenSeries = raw.tokensUsage ?? [];
+	const series = creditSeries.length > 0 ? creditSeries : tokenSeries;
+	const totalCredits = firstFiniteNumber(raw.totalUsage?.totalCreditsUsage, raw.summary?.totalCredits, sumSeries(creditSeries));
+	const totalTokens = firstFiniteNumber(raw.totalUsage?.totalTokensUsage, totalCredits, sumSeries(tokenSeries));
+	const isCredits = creditSeries.length > 0 || totalCredits !== undefined || raw.summary?.totalCredits != null;
+	if (!isCredits) { return undefined; }
+
+	const history: UsagePoint[] = [];
+	for (let i = 0; i < xs.length; i++) {
+		const at = parseGlmDateTime(xs[i]);
+		if (at === undefined) { continue; }
+		history.push({
+			at,
+			tokens: series[i] ?? undefined,
+			calls: raw.modelCallCount?.[i] ?? undefined,
+		});
+	}
+
+	const totalValue = totalCredits ?? totalTokens ?? 0;
+	return {
+		unit: 'credits',
+		totalTokens: totalValue,
+		totalCredits: totalValue,
+		cacheHitRate: firstFiniteNumber(raw.totalUsage?.cacheHitRate, raw.summary?.cacheHitRate),
+		avgCredits: firstFiniteNumber(raw.totalUsage?.avgCredits, raw.summary?.avgCredits),
+		totalCalls: firstFiniteNumber(raw.totalUsage?.totalModelCallCount) ?? 0,
+		modelSummary: (raw.modelSummaryList ?? []).map(m => {
+			const value = firstFiniteNumber(m.totalCredits, m.totalTokens) ?? 0;
+			return { modelName: String(m.modelName ?? '未知模型'), totalTokens: value, sortOrder: toFiniteNumber(m.sortOrder) ?? 0 };
+		}),
+		history,
+		modelSeries: (raw.modelDataList ?? []).map(m => {
+			const arr = m.creditsUsage?.length ? m.creditsUsage : m.tokensUsage ?? [];
+			return {
+				modelName: String(m.modelName ?? '未知模型'),
+				tokensUsage: arr,
+				totalTokens: firstFiniteNumber(m.totalCredits, m.totalTokens, sumSeries(arr)) ?? 0,
+			};
+		}),
+		xTime: xs,
+	};
+}
+
+/** 新积分工具详情：有 credits 口径才接管，否则返回 undefined 走旧接口。 */
+function parseCreditToolUsage(raw: CreditUsageDetailResponse['data']): ToolUsageData | undefined {
+	if (!raw) { return undefined; }
+	const data = raw;
+	const xs = data.x_time ?? [];
+	const creditSeries = data.creditsUsage ?? [];
+	const totalCredits = firstFiniteNumber(data.totalUsage?.totalCreditsUsage, data.summary?.totalCredits, sumSeries(creditSeries));
+	const isCredits = creditSeries.length > 0 || totalCredits !== undefined || data.summary?.totalCredits != null;
+	if (!isCredits) { return undefined; }
+
+	function callAt(index: number): number {
+		const direct = toFiniteNumber(data.mcpCallCount?.[index]);
+		if (direct !== undefined) { return direct; }
+		let sum = 0;
+		for (const tool of data.toolDataList ?? []) {
+			const arr = tool.mcpCallCount?.length ? tool.mcpCallCount : tool.usageCount ?? [];
+			const n = toFiniteNumber(arr[index]);
+			if (n !== undefined) { sum += n; }
+		}
+		return sum;
+	}
+
+	const history: UsagePoint[] = [];
+	for (let i = 0; i < xs.length; i++) {
+		const at = parseGlmDateTime(xs[i]);
+		if (at === undefined) { continue; }
+		history.push({ at, calls: callAt(i) });
+	}
+
+	// MCP credit 接口的 creditsUsage 是聚合积分序列；不要把它误映射成 mcpCallCount 次数序列。
+	const toolSeries: ToolUsageData['toolSeries'] = creditSeries.length > 0
+		? [{
+			toolCode: 'credits',
+			toolName: '工具积分消耗',
+			usageCount: creditSeries,
+			totalUsageCount: totalCredits ?? sumSeries(creditSeries) ?? 0,
+		}]
+		: (data.toolDataList ?? []).map(t => {
+			const arr = t.mcpCallCount?.length ? t.mcpCallCount : t.usageCount ?? [];
+			return {
+				toolCode: String(t.toolCode ?? 'unknown'),
+				toolName: String(t.toolName ?? t.toolCode ?? '未知工具'),
+				usageCount: arr,
+				totalUsageCount: firstFiniteNumber(t.totalCredits, t.totalUsageCount, sumSeries(arr)) ?? 0,
+			};
+		});
+
+	return {
+		unit: 'credits',
+		totalCredits: totalCredits ?? 0,
+		totalNetworkSearch: 0,
+		totalWebRead: 0,
+		totalZread: 0,
+		toolSummary: (data.toolSummaryList ?? []).map(t => ({
+			toolCode: String(t.toolCode ?? 'unknown'),
+			toolName: String(t.toolName ?? t.toolCode ?? '未知工具'),
+			totalUsageCount: firstFiniteNumber(t.totalCredits, t.totalUsageCount) ?? 0,
+			sortOrder: toFiniteNumber(t.sortOrder) ?? 0,
+		})),
+		history,
+		toolSeries,
 		xTime: xs,
 	};
 }
@@ -344,20 +771,190 @@ export async function fetchGlmToolUsage(
 	return undefined;
 }
 
+/** 拉取重置卡库存；失败仅降级，不影响配额卡。 */
+export async function fetchGlmResetCards(
+	base: string,
+	headers: Record<string, string>,
+	logger?: ProviderLogger,
+): Promise<GlmResetCardInfo | undefined> {
+	try {
+		const raw = await getJson<ResetCardsResponse>(
+			`${base}/api/biz/customer-package-reset/list?targetType=PERSONAL`, headers, 5000, undefined, logger
+		);
+		return parseResetCards(raw);
+	} catch (err) {
+		logger?.log(`[glm] fetch reset cards failed: ${safeErrorMessage(err)}`);
+		return undefined;
+	}
+}
+
+export interface GlmUseResetCardPayload {
+	resetType: 'FIVE_HOUR' | 'WEEK';
+	recordId: number;
+	grantType?: string;
+}
+
+interface UseResetCardResponse {
+	code: number;
+	msg: string;
+	success: boolean;
+	data?: unknown;
+}
+
+/** 手动使用一张 GLM 重置卡；仅由显式确认后的命令调用，绝不自动触发。 */
+export async function useGlmResetCard(
+	base: string,
+	headers: Record<string, string>,
+	payload: GlmUseResetCardPayload,
+	logger?: ProviderLogger,
+): Promise<string> {
+	const body = {
+		targetType: 'PERSONAL',
+		resetType: payload.resetType,
+		recordId: payload.recordId,
+		grantType: payload.grantType ?? 'DIRECT',
+		requestId: '',
+	};
+	const raw = await postJson<UseResetCardResponse>(
+		`${base}/api/biz/customer-package-reset/use`,
+		{ ...headers, 'Content-Type': 'application/json' },
+		JSON.stringify(body),
+		15000,
+		0,
+		logger,
+	);
+	if (raw.code !== 200 || !raw.success) {
+		throw new Error(raw.msg || '重置卡使用失败');
+	}
+	return raw.msg || '重置卡已使用';
+}
+
+/** 拉取加油包余额；失败仅降级，不影响配额卡。 */
+export async function fetchGlmCreditsPackBalance(
+	base: string,
+	headers: Record<string, string>,
+	logger?: ProviderLogger,
+): Promise<GlmCreditsPackInfo | undefined> {
+	try {
+		const raw = await getJson<CreditsPackRemainingResponse>(
+			`${base}/api/biz/boosterPack/usage/remaining`, headers, 5000, undefined, logger
+		);
+		return parseCreditsPackBalance(raw);
+	} catch (err) {
+		logger?.log(`[glm] fetch credits packs failed: ${safeErrorMessage(err)}`);
+		return undefined;
+	}
+}
+
+/** 拉取生效中加油包订单；失败仅降级。 */
+export async function fetchGlmCreditsPackOrders(
+	base: string,
+	headers: Record<string, string>,
+	logger?: ProviderLogger,
+): Promise<GlmCreditsPackOrderInfo[] | undefined> {
+	try {
+		const raw = await getJson<CreditsPackOrdersResponse>(
+			`${base}/api/biz/boosterPack/orders?tab=ACTIVE`, headers, 5000, undefined, logger
+		);
+		return parseCreditsPackOrders(raw);
+	} catch (err) {
+		logger?.log(`[glm] fetch credits pack orders failed: ${safeErrorMessage(err)}`);
+		return undefined;
+	}
+}
+
+/** 拉取 GLM 配额；planType 用于新组织/个人账号兼容回退。 */
+async function fetchGlmQuotaLimit(
+	base: string,
+	headers: Record<string, string>,
+	logger: ProviderLogger | undefined,
+	planType?: 1 | 2,
+): Promise<QuotaLimitResponse> {
+	const suffix = planType ? `?type=${planType}` : '';
+	return getJson<QuotaLimitResponse>(
+		`${base}/api/monitor/usage/quota/limit${suffix}`, headers, 15000, undefined, logger,
+	).catch((err: unknown) => {
+		const statusCode = err instanceof Error ? (err as HttpError).statusCode : undefined;
+		if (statusCode === 401 || statusCode === 403) {
+			throw new Error('GLM 配额查询失败，请检查 API Key 是否有效');
+		}
+		throw err;
+	});
+}
+
+function hasGlmQuotaLimits(raw: QuotaLimitResponse): boolean {
+	return raw.code === 200 && raw.success === true && !!raw.data && Array.isArray(raw.data.limits) && raw.data.limits.length > 0;
+}
+
+function normalizeGlmQuotaError(raw: QuotaLimitResponse): string {
+	const msg = raw.msg || '';
+	if (raw.code === 1302 || raw.code === 1303 || /频率|并发|rate limit/i.test(msg)) {
+		return 'GLM 请求频率过高，请稍后重试';
+	}
+	return msg || '配额查询失败，请检查 API Key 是否有效';
+}
+
+/** 新 credit-usage 详情；任一接口可用即接管，否则返回空对象走旧 fallback。 */
+async function fetchGlmCreditUsageDetails(
+	base: string,
+	headers: Record<string, string>,
+	days: number,
+	logger?: ProviderLogger,
+): Promise<{ modelUsage?: ModelUsageData; toolUsage?: ToolUsageData }> {
+	const cacheKey = authCacheKey(headers);
+	const negativeAt = creditUsageNegativeCache.get(cacheKey);
+	if (negativeAt !== undefined && Date.now() - negativeAt < CREDIT_USAGE_NEGATIVE_TTL_MS) {
+		return {};
+	}
+	const qs = buildTimeRangeQuery(days);
+	try {
+		const [modelRaw, toolRaw] = await Promise.all([
+			getJson<CreditUsageDetailResponse>(`${base}/api/monitor/credit-usage/usage-detail${qs}&usageType=MODEL`, headers, 15000, undefined, logger)
+				.catch(() => undefined),
+			getJson<CreditUsageDetailResponse>(`${base}/api/monitor/credit-usage/usage-detail${qs}&usageType=MCP`, headers, 15000, undefined, logger)
+				.catch(() => undefined),
+		]);
+		const modelUsage = modelRaw?.code === 200 && modelRaw.success ? parseCreditModelUsage(modelRaw.data) : undefined;
+		const toolUsage = toolRaw?.code === 200 && toolRaw.success ? parseCreditToolUsage(toolRaw.data) : undefined;
+		if (modelUsage ?? toolUsage) {
+			creditUsageNegativeCache.delete(cacheKey);
+			return { modelUsage, toolUsage };
+		}
+		creditUsageNegativeCache.set(cacheKey, Date.now());
+	} catch (err) {
+		logger?.log(`[glm] fetch credit usage failed: ${safeErrorMessage(err)}`);
+	}
+	return {};
+}
+
+/** 汇总模型/工具详情：新 credit-usage 优先，旧 model/tool usage 兜底。 */
+async function fetchGlmUsageBundle(
+	base: string,
+	headers: Record<string, string>,
+	days: number,
+	logger?: ProviderLogger,
+): Promise<{ modelUsage?: ModelUsageData; toolUsage?: ToolUsageData }> {
+	const credit = isCreditUsageDisabled(headers)
+		? {}
+		: await fetchGlmCreditUsageDetails(base, headers, days, logger);
+	if (credit.modelUsage && credit.toolUsage) {
+		return credit;
+	}
+	const [oldModelUsage, oldToolUsage] = await Promise.all([
+		credit.modelUsage ? Promise.resolve(undefined) : fetchGlmModelUsage(base, headers, days, logger),
+		credit.toolUsage ? Promise.resolve(undefined) : fetchGlmToolUsage(base, headers, days, logger),
+	]);
+	return { modelUsage: credit.modelUsage ?? oldModelUsage, toolUsage: credit.toolUsage ?? oldToolUsage };
+}
+
 // ========== DetailProvider 实现 ==========
 
 export const glmDetailProvider: DetailProvider = {
 	async fetchDetail(range, apiKey, endpoint, logger) {
 		const days = range === 'day' ? 1 : range === 'week' ? 7 : 30;
 		const base = extractDomain(endpoint ?? GLM_DEFAULT_ENDPOINT);
-		const headers = { 'Authorization': `Bearer ${apiKey}` };
-
-		const [modelUsage, toolUsage] = await Promise.all([
-			fetchGlmModelUsage(base, headers, days, logger),
-			fetchGlmToolUsage(base, headers, days, logger),
-		]);
-
-		return { modelUsage, toolUsage };
+		const headers = buildGlmHeaders(apiKey);
+		return fetchGlmUsageBundle(base, headers, days, logger);
 	},
 };
 
@@ -380,49 +977,98 @@ export const glmProvider: QuotaProvider = {
 	async fetch(apiKey, endpoint, logger): Promise<GlmServiceData> {
 		const base = extractDomain(endpoint ?? GLM_DEFAULT_ENDPOINT);
 		const normalizedApiKey = apiKey.trim();
-		const headers = { 'Authorization': `Bearer ${normalizedApiKey}` };
-		const quotaRequest = getJson<QuotaLimitResponse>(
-			`${base}/api/monitor/usage/quota/limit`, headers, 15000, undefined, logger,
-		).catch((err: unknown) => {
-			const statusCode = err instanceof Error ? (err as HttpError).statusCode : undefined;
-			if (statusCode === 401 || statusCode === 403) {
-				throw new Error('GLM 配额查询失败，请检查 API Key 是否有效');
-			}
-			throw err;
-		});
+		const headers = buildGlmHeaders(normalizedApiKey);
 
-		// 四个请求互不依赖，单批并行拉取；订阅与详情失败仍按各自逻辑降级
-		const [quotaRaw, subRaw, modelUsage, toolUsage] = await Promise.all([
-			quotaRequest,
+		// 先拿核心配额；新组织/个人账号在默认路径无 limits 时自动回退 type=1，不改变既有个人路径。
+		// type=1 命中后进程内记忆，避免同一 Key 每次刷新都打两次 quota。
+		let quotaRaw: QuotaLimitResponse;
+		const quotaCacheKey = authCacheKey(headers);
+		const cachedPlanType = quotaPlanTypeCache.get(quotaCacheKey);
+		const hasFreshPlanTypeCache = cachedPlanType !== undefined && Date.now() - cachedPlanType.at < QUOTA_PLAN_TYPE_TTL_MS;
+		if (hasFreshPlanTypeCache && cachedPlanType) {
+			quotaRaw = await fetchGlmQuotaLimit(base, headers, logger, 1);
+			if (!hasGlmQuotaLimits(quotaRaw)) {
+				quotaPlanTypeCache.delete(quotaCacheKey);
+				quotaRaw = await fetchGlmQuotaLimit(base, headers, logger);
+			}
+		} else {
+			quotaRaw = await fetchGlmQuotaLimit(base, headers, logger);
+			if (!hasGlmQuotaLimits(quotaRaw)) {
+				try {
+					const typedQuotaRaw = await fetchGlmQuotaLimit(base, headers, logger, 1);
+					if (hasGlmQuotaLimits(typedQuotaRaw)) {
+						quotaRaw = typedQuotaRaw;
+						quotaPlanTypeCache.set(quotaCacheKey, { planType: 1, at: Date.now() });
+					}
+				} catch (err) {
+					logger?.log(`[glm] fetch quota with type=1 failed: ${safeErrorMessage(err)}`);
+				}
+			}
+		}
+
+		const hasLimits = hasGlmQuotaLimits(quotaRaw);
+		const noPlanLike = quotaRaw.code === 500 || /coding\s*plan/i.test(quotaRaw.msg ?? '');
+		const emptyReason = !hasLimits
+			? noPlanLike
+				? '未检测到 Coding Plan 额度，请确认使用的是个人/团队编程套餐 Key，而不是标准 API Key'
+				: quotaRaw.code === 200 && quotaRaw.success
+					? '套餐暂未返回额度窗口，请稍后刷新'
+					: quotaRaw.msg || '配额查询失败，请检查 API Key 是否有效'
+			: undefined;
+
+		if ((quotaRaw.code !== 200 || !quotaRaw.success) && !noPlanLike) {
+			throw new Error(normalizeGlmQuotaError(quotaRaw));
+		}
+
+		const parsedQuota = parseLimits(quotaRaw.data ?? { limits: [] });
+		const usageCacheKey = authCacheKey(headers);
+		if (parsedQuota.slots.some(slot => slot.unit === 'credits')) {
+			creditUsageNegativeCache.delete(usageCacheKey);
+		} else if (parsedQuota.slots.some(slot => slot.unit === 'tokens')) {
+			// 旧 Token 套餐不需要 credit-usage；短时禁用，避免每次详情都先探测再回落。
+			creditUsageDisabledCache.set(usageCacheKey, Date.now());
+		}
+
+		// 订阅、详情与附加权益失败仍按各自逻辑降级；附加权益使用短超时，避免拖慢主刷新。
+		// 首屏只拉配额/订阅/附加权益；当日与范围详情交给 DetailProvider 懒加载，避免详情接口拖慢首屏。
+		const [subRaw, resetCards, creditsPacks] = await Promise.all([
 			getJson<SubscriptionResponse>(`${base}/api/biz/subscription/list`, headers, 15000, undefined, logger)
 				.catch((err: unknown) => {
 					logger?.log(`[glm] fetch subscription failed: ${safeErrorMessage(err)}`);
 					return undefined;
 				}),
-			fetchGlmModelUsage(base, headers, 1, logger),
-			fetchGlmToolUsage(base, headers, 1, logger),
+			fetchGlmResetCards(base, headers, logger),
+			fetchGlmCreditsPackBalance(base, headers, logger),
 		]);
 
-		if (quotaRaw.code !== 200 || !quotaRaw.success) {
-			throw new Error(quotaRaw.msg || '配额查询失败，请检查 API Key 是否有效');
-		}
+		// 只有检测到加油包时才拉订单，避免无包账号每次刷新多打一个上游接口。
+		const shouldFetchOrders = !!creditsPacks && ((creditsPacks.packs ?? 0) > 0 || (creditsPacks.remaining ?? 0) > 0);
+		const creditsOrders = shouldFetchOrders
+			? await fetchGlmCreditsPackOrders(base, headers, logger)
+			: undefined;
 
-		const { slots, level } = parseLimits(quotaRaw.data ?? { limits: [] });
-		const nextRenewTime = subRaw ? parseSubscription(subRaw) : undefined;
+		const { slots, level } = parsedQuota;
+		const subscription = subRaw ? parseSubscriptionInfo(subRaw) : undefined;
+		const nextRenewTime = subscription?.nextRenewTime;
+		const creditsPackInfo = creditsPacks
+			? { ...creditsPacks, orders: creditsOrders && creditsOrders.length > 0 ? creditsOrders : undefined }
+			: undefined;
+		const hasExtras = resetCards !== undefined || creditsPackInfo !== undefined;
+		const extras = hasExtras ? { resetCards, creditsPacks: creditsPackInfo } : undefined;
 
 		return {
 			id: 'glm',
 			name: 'GLM',
 			kind: 'glm',
 			slots,
-			history: modelUsage?.history,
 			updatedAt: Date.now(),
 			level,
 			nextRenewTime,
-			modelUsage,
-			toolUsage,
-			modelUsageByRange: modelUsage ? { day: modelUsage } : {},
-			toolUsageByRange: toolUsage ? { day: toolUsage } : {},
+			subscription,
+			extras,
+			emptyReason,
+			modelUsageByRange: {},
+			toolUsageByRange: {},
 		};
 	},
 };

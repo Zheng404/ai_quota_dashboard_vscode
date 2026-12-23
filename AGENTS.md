@@ -8,7 +8,7 @@ AI 配额用量仪表盘，不是行为追踪器。服务配置、Secret 与历�
 
 | 服务 | 目录 | 认证 | 当前能力 |
 |------|------|------|----------|
-| GLM Coding Plan (CN) | `vscode/src/services/glm/` | 手动 API Key（Bearer） | 配额、套餐信息、模型/工具详情、SVG 趋势、范围懒加载 |
+| GLM Coding Plan (CN) | `vscode/src/services/glm/` | 手动 Coding Plan API Key（Bearer） | CREDIT_LIMIT/TOKENS_LIMIT/TIME_LIMIT 配额、订阅摘要、模型/工具详情、credit-usage 优先回落、重置卡/加油包、峰谷提示、范围懒加载 |
 | Kimi Membership | `vscode/src/services/kimi/` | 手动 Code API Key（`sk-`） | 会员等级徽章、5h、7d 主槽；新版响应存在有效字段时追加月度槽 |
 
 `ServiceProfile` 不再有 `dataSource`。运行时不存在浏览器端、独立数据接收服务或其他认证来源。
@@ -35,8 +35,9 @@ ai_quota_dashboard_vscode/
 │   │   │   ├── registry.ts     # 默认注册表仅 [glmDescriptor, kimiDescriptor]
 │   │   │   ├── types.ts        # ProviderLogger、QuotaProvider、DetailProvider、endpoint 元数据
 │   │   │   ├── glm/
-│   │   │   │   ├── provider.ts # 配额、订阅、当日详情、DetailProvider、详情合并
+│   │   │   │   ├── provider.ts # 配额 type=1 回退、订阅、附加权益、credit-usage fallback、DetailProvider
 │   │   │   │   ├── detailRanges.ts # 全局刷新时保留已缓存的其它详情范围
+│   │   │   │   ├── time.ts      # 高峰/非高峰计费时段（Asia/Shanghai）
 │   │   │   │   ├── types.ts / constants.ts
 │   │   │   │   ├── statusBar.ts / styles.ts / settings.ts / index.ts
 │   │   │   │   └── provider.test.ts / detailRanges.test.ts
@@ -237,10 +238,12 @@ pullAll()
 | 自动刷新 | VSCode Settings | `aiQuotaDashboard.refreshInterval`，默认 60 秒 |
 | 预警阈值 | VSCode Settings | `aiQuotaDashboard.warnThreshold`，默认 0.8 |
 | AFK 阈值 | VSCode Settings | `aiQuotaDashboard.afkThreshold`，默认 3600 秒 |
+| GLM 组织 ID | VSCode Settings | `aiQuotaDashboard.glmOrganizationId`，默认空；可选组织上下文头 |
+| GLM 项目 ID | VSCode Settings | `aiQuotaDashboard.glmProjectId`，默认空；需与组织 ID 同时填写 |
 | Settings 迁移标记 | `globalState` | `aiQuotaDashboard.configMigrated` |
 | 2.0 清理标记 | `globalState` | `aiQuotaDashboard.v2CleanupDone` |
 
-三项全局设置以 VSCode Settings 为唯一可信源。读取时若 Settings 无值，可回退旧 `globalState` 值并触发一次性迁移；写入只更新 Settings，并清除对应旧值。防重复迁移使用会话内 Promise 闸门和持久标记，失败后允许重试。
+三项核心全局设置以 VSCode Settings 为唯一可信源。读取时若 Settings 无值，可回退旧 `globalState` 值并触发一次性迁移；写入只更新 Settings，并清除对应旧值。防重复迁移使用会话内 Promise 闸门和持久标记，失败后允许重试。另有两个可选 GLM 组织设置直接由 GLM Provider 读取，不参与 `saveGlobal` 三字段校验。
 
 `ConfigManager` 的整表读-改-写由进程内写锁串行化；`saveServiceAtomic()` 先写 Secret，再按需写 profile，避免多步更新的部分中间态。目标 profile 缺失时返回 `false`，不写 Secret 或 profiles；`saveService`/`addService` 对非法 kind 直接拒绝，不回退默认 GLM。保存契约具有明确三态：
 

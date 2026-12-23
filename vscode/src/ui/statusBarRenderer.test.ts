@@ -1,5 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { compactCountdown, fullCountdown } from './statusBarRenderer';
+import { compactCountdown, formatDateTime, fullCountdown } from './statusBarRenderer';
+
+describe('formatDateTime', () => {
+	it('formats local datetime as YYYY-MM-DD HH:mm:ss', () => {
+		const ts = new Date(2026, 11, 27, 21, 5, 10).getTime();
+		expect(formatDateTime(ts)).toBe('2026-12-27 21:05:10');
+	});
+
+	it('returns N/A for missing or invalid timestamps', () => {
+		expect(formatDateTime(undefined)).toBe('N/A');
+		expect(formatDateTime(Number.NaN)).toBe('N/A');
+	});
+});
 
 describe('compactCountdown', () => {
 	it('returns empty string for undefined', () => {

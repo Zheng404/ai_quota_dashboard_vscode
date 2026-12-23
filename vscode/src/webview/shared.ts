@@ -205,6 +205,16 @@ function formatPercent(percent: number): string {
 	return Number.isInteger(percent) ? String(percent) : percent.toFixed(1);
 }
 
+function slotUnitLabel(unit?: QuotaSlot['unit']): string {
+	switch (unit) {
+		case 'credits': return '积分';
+		case 'calls': return '次';
+		case 'percent': return '%';
+		case 'tokens':
+		default: return 'Token';
+	}
+}
+
 function renderQuotaCard(slot: QuotaSlot, serviceId: string, index: number): string {
 	const percent = normalizePercent(slot.percent);
 	const percentText = formatPercent(percent);
@@ -214,7 +224,7 @@ function renderQuotaCard(slot: QuotaSlot, serviceId: string, index: number): str
 	const label = includedInTotal ? slot.label.replace(/\s*[（(]含于总额[）)]/g, '') : slot.label;
 	const details: string[] = [];
 	if (slot.used != null && slot.limit != null) {
-		details.push('<span>已用 ' + fmtNum(slot.used) + ' / 限额 ' + fmtNum(slot.limit) + '</span>');
+		details.push('<span>已用 ' + fmtNum(slot.used) + ' / 限额 ' + fmtNum(slot.limit) + ' ' + slotUnitLabel(slot.unit) + '</span>');
 	}
 	if (slot.resetsAt) {
 		const resetDate = new Date(slot.resetsAt);
@@ -234,7 +244,7 @@ export function renderQuotaSection(data: WebviewServiceData): string {
 	const slots = data.slots ?? [];
 	const content = slots.length > 0
 		? '<div class="quota-list">' + slots.map((slot, index) => renderQuotaCard(slot, data.id, index)).join('') + '</div>'
-		: '<div class="inline-empty" role="status">暂未收到配额数据</div>';
+		: '<div class="inline-empty" role="status">' + escapeHtml(data.emptyReason ?? '暂未收到配额数据') + '</div>';
 	return '<section class="quota-section" aria-label="' + escapeHtml(data.name) + '配额用量">' + content + '</section>';
 }
 

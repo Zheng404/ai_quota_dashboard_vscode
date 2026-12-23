@@ -87,7 +87,7 @@ export function getStyles(): string {
 
 	/* 配额 */
 	.quota-section { min-width: 0; padding: 2px 12px 10px; border-top: 1px solid var(--aqd-border); }
-	.quota-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 2px 18px; }
+	.quota-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 	.quota-item { min-width: 0; padding: 9px 0 7px; }
 	.quota-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 	.quota-label { min-width: 0; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }

@@ -67,6 +67,12 @@ export class DashboardWebviewViewProvider
               message.data,
             );
             return;
+          case 'useGlmResetCard':
+            await vscode.commands.executeCommand(
+              'aiQuotaDashboard.useGlmResetCard',
+              message.data,
+            );
+            return;
           case 'saveGlobal': {
             const result = await vscode.commands.executeCommand<SaveGlobalResult>(
               'aiQuotaDashboard.saveGlobal',

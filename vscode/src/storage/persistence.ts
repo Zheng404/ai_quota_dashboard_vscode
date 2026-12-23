@@ -70,11 +70,11 @@ export async function saveHistory(
 
 		const pts = toUsagePoints(existing[sid]);
 
-		// 计算当前用量并打标语义：主槽有绝对量 used 记 'tokens'；
-		// 无 used 回退 percent 时记 'percent'（GLM TOKENS_LIMIT 曲线实际记录 0-100 百分比，
-		// 与 Kimi 的绝对量不混同语义）
+		// 计算当前用量并打标语义：优先使用服务提供的 unit；未提供时保持旧兼容规则。
+		// GLM CREDIT_LIMIT 的 used 是积分，不能落入 tokens 语义。
 		const mainSlot = data.slots[0];
-		const pointKind: UsagePoint['kind'] = mainSlot?.used != null ? 'tokens' : 'percent';
+		const pointKind: UsagePoint['kind'] = mainSlot?.unit
+			?? (mainSlot?.used != null ? 'tokens' : 'percent');
 		const used = mainSlot?.used ?? mainSlot?.percent ?? 0;
 
 		// 添加新的数据点（值或语义与上一个不同则记录）
