@@ -160,6 +160,10 @@ Kimi 仅接受 `sk-` 开头的 Kimi Code API Key，网页 Cookie、网页 JWT �
 
 点击未配置服务卡片上的「去配置」，填写对应服务的 API Key 并保存，即可查询配额。
 
+### 为什么没有 SenseNova（商汤日日新）？
+
+商汤的 Token Plan 额度只在控制台登录态可见，查询接口明确拒绝 API Key 认证（返回 `auth_type_disabled`），与本扩展「只用手动 API Key、不采集登录态凭证」的边界冲突，因此暂不接入。评估结论与将来的数据契约记录在 [AGENTS.md](AGENTS.md)。
+
 ## 架构概览
 
 ```text

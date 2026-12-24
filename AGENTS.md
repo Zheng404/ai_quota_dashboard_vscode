@@ -396,6 +396,20 @@ origin = https://api.minimax.cn（CN，默认）或 https://api.minimax.io（Glo
 - 附加权益只读提示：卡片底部与状态栏 tooltip 常驻一行「额度用尽后由积分包承接；积分余额与重置卡需在 MiniMax Code 或控制台查看」；任一窗口 `percent >= 100` 时该行改用醒目色，tooltip 追加「当前窗口额度已用尽」。纯静态文案，不发任何额外请求。
 - 套餐档位：**订阅 Key 可达的全部接口**（`remains_percent`、`/v1/token_plan/remains`、`/v1/api/openplatform/coding_plan/remains`、兼容推理端点）响应均无 `plan_name`/`tier`/`level` 字段，**取不到档位名**；官方 CLI issue #312 正是在请求官方补上该字段。档位与续期时间实际由账户域接口 `POST /matrix/api/v1/commerce/get_membership_info` → `data.token_plan_tier`（如 `"Go"`）与 `data.token_plan_expires_at` 提供，但只认桌面 OAuth 令牌或 Web Cookie（国际站该接口 404），**不接入**。间接推断也只够区分 Go 与非 Go（官方档位模型覆盖中仅 Go 缺视频模型与 H3 Image Highspeed，Explore/Build/Scale 覆盖相同），且需实调推理接口消耗请求，**不做**。因此 MiniMax 卡片不展示套餐档位。
 
+### SenseNova Token Plan（暂不接入）
+
+商汤日日新存在与 M Plan 同构的订阅制积分池产品（通用池 + Flash-Lite 专属池，各含滚动 5 小时与周窗口，按**积分**计量，不同模型扣不同积分）。**但其额度无法用手动 API Key 读取**，以下为实测结论（用临时 Key 只读探测所得，非文档推断）：
+
+- 额度接口为控制台内部接口 `GET https://platform.sensenova.cn/lite/console/v1/tokenplan/pool-usage`，路径真实存在，但以 API Key 调用返回 **401** `error_key: auth_type_disabled`、`reason: "Authentication type 'apikey' is not enabled"` —— 平台在网关层明确禁用该端点的 apikey 认证。
+- 推理主机 `token.sensenova.cn` 上的额度类路径（`/v1/usage`、`/v1/quota`、`/v1/balance`、`/v1/credit`、`/v1/dashboard/billing/subscription`、`/v1/dashboard/billing/usage`、`/v1/organization/usage`、`/v1/llm/usage` 等）**全部 404**；旧平台 `api.sensenova.cn` 同样 404。
+- `GET https://token.sensenova.cn/v1/models` 可用（Bearer API Key，免费只读），响应 `data[].businesses` 含 `tokenplan`/`metered` 标记，可作为「该 Key 是否在 Token Plan 套餐内」的免费信号，但**不含任何额度**；其响应头仅有 `X-Request-Id`，无余额或限流头。
+- 若将来接入，`pool-usage` 响应结构与本项目高度契合：`pools[].window_5h`/`window_7d` 含 `limit`/`used`/`remaining`/`reset_at`（**epoch 秒字符串**），`pool_type` 为 `default`（通用池）/`dedicated`（专属池），另有 `grant_balance` 与 `nearest_grant_expiry`。渲染应为**双池 × 双窗口 = 最多 4 个槽位**，`unit: 'credits'`；数值字段以字符串返回需 `Number()`，`used` 缺失时用 `limit - remaining` 兜底，`reset_at` 需 ×1000，额度数值不硬编码。
+- 两个额外语义差异：① 额度是**账户级**而非 Key 级（同账号所有 Key 共享一份），与本项目「每服务实例一份 Key 一份额度」的模型冲突；② 同族接口 `/lite/console/v1/user/coding-plan/usages` 返回 `model_remaining_percent`（**剩余**百分比），与 MiniMax 的 used/remaining 陷阱同款。
+- 凭证链路为 OIDC 授权码 + PKCE（`client_id=nova`）→ 密码经 JWE（RSA-OAEP(SHA-1)+A256GCM）封包登录 → `signin.sensecore.cn/oauth2/token` 换发，JWT 约 180 分钟且 **refresh_token 每次刷新都会轮换必须落库**，密码错 3 次锁号 15 分钟。旧平台账单 OpenAPI 虽为官方公开文档，但口径是金额、需 HMAC 签名、面向企业按量后付费，不符合 `QuotaSlot` 契约。
+- 实测观测（2026-12-24，临时 Key 所属账号）：控制台显示通用池与 Flash-Lite 专属池余额均为 **1,200,000 积分**；模型目录 7 个且 `businesses` 均含 `tokenplan`。额度数值随公测调整会变，实现时**一律以响应为准、不硬编码**。
+- 站点：国内 `platform.sensenova.cn`（文档站同域，实测可达）；国际站候选 `nova.sensecore.tech` / `platform.sensenova.tech` 实测**连接失败**（域名不可达或未开放），未找到官方确认的国际站。
+- **当前决策：不接入。** 接入需引入控制台登录态凭证（超出「手动 API Key」边界），且接口未公开、无稳定性承诺。
+
 ## 运行、测试与 CI
 
 在 `vscode/` 目录：
@@ -468,6 +482,7 @@ CI（`.github/workflows/ci.yml`）只有 `vscode` job：Node 20、`npm ci`、lin
 11. 修改 HTTP/Provider 降级时保持安全错误与 logger 边界，不把响应正文、凭证或个人资料写入日志；Kimi usages/me 必须共用官方 CN/Global origin。
 12. 修改 Release 时不得绕过 lint、Webview 类型检查、测试、build 和 package 的阻断门禁。
 13. 修改 MiniMax 解析时保持「只认 `used_percent` 已用语义、不兼容剩余语义接口」与官方 origin 白名单；不得引入 `100-x` 反转，也不得把 Key 发往非官方主机。
+14. 需要控制台登录态凭证的服务（如 SenseNova Token Plan，其额度接口对 API Key 返回 `auth_type_disabled`）在用户明确同意前**不得接入**：不得自行采集 OIDC 登录、refresh_token 或 Cookie，不得把这类凭证写入 Secret Storage。
 
 ### 常见任务
 

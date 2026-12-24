@@ -55,7 +55,7 @@ endpoint 也采用 `undefined` 保留、空串删除、新值更新的三态。�
 
 Kimi 非 `sk-` 凭证会在请求前被拒绝。Kimi endpoint 可在设置中编辑，但 Provider 只接受上述两个官方 HTTPS origin；路径会被忽略，HTTP、非官方主机、非默认端口、形似官方的其它主机或非法 URL 都回退 CN 默认站。usages 与 me 始终使用同一归一化 origin，不能分别指向不同站点。
 
-MiniMax 不做 Key 前缀校验（官方未承诺固定前缀），空白凭证由 `noKey` 路径处理；endpoint 只接受上述两个官方 HTTPS origin，路径会被忽略，HTTP、非官方主机、非默认端口或非法 URL 都回退 CN 默认站，不会把订阅 Key 发往第三方主机。MiniMax 的重置卡与积分包余额只在其控制台与桌面端可见：对应账户域接口（社区实测，官方文档未公开）仅接受桌面 OAuth 令牌或 Web Cookie，订阅 Key 调用返回 `2062`，因此扩展不请求这些接口，也不读取任何登录态凭证。
+MiniMax 不做 Key 前缀校验（官方未承诺固定前缀），空白凭证由 `noKey` 路径处理；endpoint 只接受上述两个官方 HTTPS origin，路径会被忽略，HTTP、非官方主机、非默认端口或非法 URL 都回退 CN 默认站，不会把订阅 Key 发往第三方主机。MiniMax 的重置卡与积分包余额只在其控制台与桌面端可见：对应账户域接口（社区实测，官方文档未公开）仅接受桌面 OAuth 令牌或 Web Cookie，订阅 Key 调用返回 `2062`，因此扩展不请求这些接口，也不读取任何登录态凭证。同理，商汤 SenseNova Token Plan 的额度接口（`/lite/console/v1/tokenplan/pool-usage`）对 API Key 返回 `401 auth_type_disabled`，扩展不接入该服务，也**不采集任何控制台登录态凭证**（OIDC 登录、refresh_token、Cookie 一律不碰）。
 
 GLM 设置提供上述 CN/Global 选项，并保留历史自定义 endpoint；如使用自定义主机，Key 会随请求发送到该主机，因此只允许配置可信地址。Kimi 与 MiniMax 的官方 origin 白名单不适用于 GLM。GLM 可选组织/项目 ID 仅在两者均填写时附加 `Bigmodel-Organization` 与 `Bigmodel-Project` 请求头，不写入 Webview。
 

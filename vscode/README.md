@@ -70,6 +70,10 @@ GLM 标准 API Key 不消耗 Coding Plan 额度。Kimi 网页 Cookie、JWT 等�
 
 不可以。GLM 重置卡仅按张只读展示类型和到期时间，扩展不会自动或手动消耗重置卡。
 
+### 为什么没有 SenseNova（商汤日日新）？
+
+商汤 Token Plan 的额度查询接口只接受控制台登录态凭证，API Key 调用会被明确拒绝（`auth_type_disabled`），与本扩展「只用手动 API Key」的边界冲突，因此暂不接入。
+
 ## 更多文档
 
 - [完整使用说明](https://github.com/Zheng404/ai_quota_dashboard_vscode/blob/main/README.md)
