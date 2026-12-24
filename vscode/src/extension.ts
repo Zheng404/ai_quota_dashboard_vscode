@@ -10,13 +10,21 @@ import { CacheManager } from './core/cache';
 import { AfkDetector } from './core/afk';
 import { resolveProvider, isValidServiceId, getDescriptor, getAllDescriptors } from './services/registry';
 import { mergeDetailRanges } from './services/glm/detailRanges';
-import { buildGlmHeaders, extractDomain, GLM_DEFAULT_ENDPOINT, useGlmResetCard } from './services/glm/provider';
+import { clearGlmRuntimeCaches } from './services/glm/provider';
+import { clearKimiMembershipCache } from './services/kimi/provider';
 import { GlmDetailState, GlmServiceData, TimeRange } from './services/glm/types';
 import { SaveGlobalField, SaveGlobalResult } from './webview/types';
 
 let timer: NodeJS.Timeout | undefined;
 
 const cache = new CacheManager();
+
+/** 与 CacheManager 同步清理 provider 的进程内探测/会员缓存，避免重置后复用旧值。 */
+function clearProviderRuntimeCaches(): void {
+	clearGlmRuntimeCaches();
+	clearKimiMembershipCache();
+}
+
 const serviceData = new Map<string, ServiceData>();
 let dashboardViewProvider!: DashboardWebviewViewProvider;
 const afkDetector = new AfkDetector();
@@ -44,14 +52,14 @@ function checkQuotaWarnings(): void {
 		if (validPercents.length === 0) { continue; }
 		const maxPercent = Math.max(...validPercents);
 		if (maxPercent >= threshold * 100) {
-			warnings.push(`${data.name}: ${maxPercent.toFixed(0)}% 已使用`);
+			warnings.push(`${data.name}: ${maxPercent.toFixed(2)}% 已使用`);
 		}
 	}
 
 	if (warnings.length > 0) {
 		lastWarningTime = now;
 		vscode.window.showWarningMessage(
-			`配额预警 (≥${(threshold * 100).toFixed(0)}%): ${warnings.join('、')}`,
+			`配额预警 (≥${(threshold * 100).toFixed(2)}%): ${warnings.join('、')}`,
 		);
 	}
 }
@@ -368,6 +376,7 @@ async function afterConfigChange(bar: StatusBar, ctx: vscode.ExtensionContext, m
 		// 清空所有缓存（因为配置变了，需要重新拉取）
 		bar.clear();
 		cache.clear();
+		clearProviderRuntimeCaches();
 		// 注意：不清空 serviceData —— 保留旧数据让前端卡片不闪烁。
 		refreshingIds.clear();
 		const markedIds = new Set<string>();
@@ -494,13 +503,9 @@ function registerDataCommands(ctx: vscode.ExtensionContext, bar: StatusBar) {
 				};
 				const writeDetailState = (state: GlmDetailState): boolean => {
 					const latest = serviceData.get(serviceId);
-					const target: GlmServiceData = latest ? { ...latest } : {
-						id: serviceId,
-						name: profile.displayName,
-						kind: profile.kind,
-						slots: [],
-						updatedAt: Date.now(),
-					};
+					// 首次配额尚未产生快照时不创建空合成卡片，等待主刷新完成后再请求详情。
+					if (!latest) { return false; }
+					const target: GlmServiceData = { ...latest };
 					target.detailStates = { ...target.detailStates, [range]: state };
 					return storeTarget(target);
 				};
@@ -551,47 +556,6 @@ function registerDataCommands(ctx: vscode.ExtensionContext, bar: StatusBar) {
 		})
 	);
 
-	// 手动使用 GLM 重置卡：必须来自卡片按钮，且经过模态二次确认；绝不自动调用。
-	ctx.subscriptions.push(
-		vscode.commands.registerCommand('aiQuotaDashboard.useGlmResetCard', async (data: unknown) => {
-			if (!data || typeof data !== 'object') { return; }
-			const d = data as { serviceId?: unknown; resetType?: unknown; recordId?: unknown; grantType?: unknown };
-			const serviceId = typeof d.serviceId === 'string' ? d.serviceId : '';
-			const resetType = d.resetType === 'WEEK' || d.resetType === 'FIVE_HOUR' ? d.resetType : undefined;
-			const recordId = typeof d.recordId === 'number' && Number.isFinite(d.recordId) ? d.recordId : undefined;
-			const grantType = typeof d.grantType === 'string' && d.grantType.trim() ? d.grantType.trim() : undefined;
-			if (!serviceId || !resetType || recordId === undefined) { return; }
-
-			const profile = config.loadProfiles().find(p => p.id === serviceId);
-			if (!profile || profile.kind !== 'glm') { return; }
-			const key = await config.getKey(serviceId);
-			if (!key) {
-				vscode.window.showWarningMessage('请先在设置中配置 GLM Coding Plan API Key');
-				return;
-			}
-
-			const label = resetType === 'WEEK' ? '每周' : '5小时';
-			const confirmed = await vscode.window.showWarningMessage(
-				`确定使用一张 ${label} 重置卡吗？recordId=${recordId}。使用后当前周期额度会立即重置，且不可撤销。`,
-				{ modal: true },
-				'确认使用',
-			);
-			if (confirmed !== '确认使用') { return; }
-
-			try {
-				const base = extractDomain(profile.endpoint ?? GLM_DEFAULT_ENDPOINT);
-				const message = await useGlmResetCard(base, buildGlmHeaders(key), { resetType, recordId, grantType }, { log });
-				vscode.window.showInformationMessage(message);
-				cache.clear();
-				await pullService(serviceId, bar, ctx);
-			} catch (e) {
-				const message = e instanceof Error ? e.message : String(e);
-				logError('使用 GLM 重置卡失败', e);
-				vscode.window.showErrorMessage(`使用 GLM 重置卡失败：${message}`);
-			}
-		})
-	);
-
 	// 重置所有数据
 	ctx.subscriptions.push(
 		vscode.commands.registerCommand('aiQuotaDashboard.resetData', async (data?: unknown) => {
@@ -607,6 +571,7 @@ function registerDataCommands(ctx: vscode.ExtensionContext, bar: StatusBar) {
 			}
 
 			await clearAllData(ctx);
+			clearProviderRuntimeCaches();
 			await config.initDefaults();
 			bar.clear();
 			cache.clear();
@@ -703,6 +668,7 @@ async function removeServiceAndCleanup(id: string, bar: StatusBar, ctx: vscode.E
 	serviceData.delete(id);
 	// 状态栏同步摘除，避免 bar.cache 持续渲染已删服务的旧数据
 	bar.remove(id);
+	clearProviderRuntimeCaches();
 	// 防御孤儿凭证：removeService 内部已清 Secret，此处幂等补刀
 	await ctx.secrets.delete(`apiKeys.${id}`);
 }

@@ -139,7 +139,7 @@
     });
   }
   function getServiceLabel(kind) {
-    if (kind === "glm") return "GLM Coding Plan (CN)";
+    if (kind === "glm") return "GLM Coding Plan";
     if (kind === "kimi") return "Kimi Membership";
     return kind;
   }
@@ -153,7 +153,7 @@
     return '<header class="service-header"><div class="service-heading"><div class="service-title-row"><h2 class="service-name" id="service-title-' + id + '">' + name + "</h2>" + (options.badgeHtml ?? "") + '</div><div class="service-subtitle"><span>' + escapeHtml(options.serviceLabel) + "</span>" + updatedHtml + '<span class="refresh-state" data-refresh-state hidden>\xB7 \u5237\u65B0\u4E2D</span></div>' + renewalHtml + "</div>" + refreshHtml + "</header>";
   }
   function renderNoConfig() {
-    return '<div class="empty-state"><div class="empty-icon">' + renderIcon("gauge") + '</div><h2 class="empty-title">\u8FD8\u6CA1\u6709\u670D\u52A1</h2><p class="empty-hint">\u6DFB\u52A0 GLM \u6216 Kimi \u670D\u52A1\u540E\uFF0C\u5373\u53EF\u5728\u8FD9\u91CC\u67E5\u770B\u914D\u989D\u4E0E\u91CD\u7F6E\u65F6\u95F4\u3002</p><button type="button" class="btn btn-primary" data-switch-tab="services">' + renderIcon("plus") + "\u6DFB\u52A0\u670D\u52A1</button></div>";
+    return '<div class="empty-state"><div class="empty-icon">' + renderIcon("gauge") + '</div><h2 class="empty-title">\u8FD8\u6CA1\u6709\u670D\u52A1</h2><button type="button" class="btn btn-primary" data-switch-tab="services">' + renderIcon("plus") + "\u6DFB\u52A0\u670D\u52A1</button></div>";
   }
   function renderNoKeyCard(data) {
     const id = escapeHtml(data.id);
@@ -162,7 +162,7 @@
       badgeHtml: '<span class="service-badge badge-muted">\u5F85\u914D\u7F6E</span>',
       showUpdatedAt: false,
       showRefresh: false
-    }) + '<div class="service-empty-body">' + renderIcon("key-round") + '<div><h3 class="service-empty-title">\u5C1A\u672A\u914D\u7F6E API Key</h3><p class="service-empty-copy">\u6DFB\u52A0\u5BC6\u94A5\u540E\u5373\u53EF\u67E5\u8BE2\u914D\u989D\uFF1B\u5BC6\u94A5\u4EC5\u4FDD\u5B58\u5728\u672C\u673A\u3002</p><button type="button" class="btn btn-sm btn-primary" data-switch-tab="services" data-focus-service-id="' + id + '">' + renderIcon("settings-2") + "\u53BB\u914D\u7F6E</button></div></div></article>";
+    }) + '<div class="service-empty-body">' + renderIcon("key-round") + '<div><h3 class="service-empty-title">\u5C1A\u672A\u914D\u7F6E API Key</h3><button type="button" class="btn btn-sm btn-primary" data-switch-tab="services" data-focus-service-id="' + id + '">' + renderIcon("settings-2") + "\u53BB\u914D\u7F6E</button></div></div></article>";
   }
   function renderStaleNotice(data) {
     if (!data.staleError) return "";
@@ -184,7 +184,8 @@
     return Math.min(100, Math.max(0, percent));
   }
   function formatPercent(percent) {
-    return Number.isInteger(percent) ? String(percent) : percent.toFixed(1);
+    if (Number.isInteger(percent)) return String(percent);
+    return percent.toFixed(2).replace(/0$/, "");
   }
   function slotUnitLabel(unit) {
     switch (unit) {
@@ -210,12 +211,24 @@
     if (slot.used != null && slot.limit != null) {
       details.push("<span>\u5DF2\u7528 " + fmtNum(slot.used) + " / \u9650\u989D " + fmtNum(slot.limit) + " " + slotUnitLabel(slot.unit) + "</span>");
     }
+    if (slot.breakdown && slot.breakdown.length > 0) {
+      details.push("<span>" + slot.breakdown.map(
+        (item) => escapeHtml(item.label) + " " + formatPercent(normalizePercent(item.percent)) + "%"
+      ).join(" \xB7 ") + "</span>");
+    }
     if (slot.resetsAt) {
       const resetDate = new Date(slot.resetsAt);
       if (isValidDate(resetDate)) details.push("<span>\u91CD\u7F6E\u4E8E " + fmtDateTime(resetDate) + "</span>");
     }
     const note = includedInTotal ? '<div class="quota-note">\u542B\u4E8E\u672C\u6708\u603B\u989D\uFF0C\u4E0D\u91CD\u590D\u7D2F\u8BA1</div>' : "";
-    return '<div class="quota-item"><div class="quota-header"><span class="quota-label" id="' + id + '-label">' + escapeHtml(label) + '</span><span class="quota-percent ' + level + '">' + percentText + '%<span class="quota-used">\u5DF2\u7528</span></span></div><div class="progress-track" role="progressbar" aria-labelledby="' + id + '-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + percentText + '" aria-valuetext="\u5DF2\u4F7F\u7528 ' + percentText + '%"><div class="progress-fill ' + level + '" style="width:' + percentText + '%" aria-hidden="true"></div></div>' + (details.length ? '<div class="quota-meta">' + details.join("") + "</div>" : "") + note + "</div>";
+    const breakdown = (slot.breakdown ?? []).filter((item) => normalizePercent(item.percent) > 0);
+    const ariaValueText = breakdown.length > 0 ? `\u5DF2\u4F7F\u7528 ${percentText}%\uFF08${breakdown.map((item) => `${escapeHtml(item.label)} ${formatPercent(normalizePercent(item.percent))}%`).join(" / ")}\uFF09` : `\u5DF2\u4F7F\u7528 ${percentText}%`;
+    const stackHtml = breakdown.length > 0 ? '<div class="progress-stack">' + [...breakdown].sort((a, b) => a.label === "Code" ? -1 : b.label === "Code" ? 1 : 0).map((item) => {
+      const width = formatPercent(normalizePercent(item.percent));
+      const slug = item.label.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      return '<div class="progress-segment segment-' + escapeHtml(slug) + '" style="width:' + width + '%" aria-hidden="true"></div>';
+    }).join("") + "</div>" : '<div class="progress-fill ' + level + '" style="width:' + percentText + '%" aria-hidden="true"></div>';
+    return '<div class="quota-item"><div class="quota-header"><span class="quota-label" id="' + id + '-label">' + escapeHtml(label) + '</span><span class="quota-percent ' + level + '">' + percentText + '%<span class="quota-used">\u5DF2\u7528</span></span></div><div class="progress-track" role="progressbar" aria-labelledby="' + id + '-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + percentText + '" aria-valuetext="' + ariaValueText + '">' + stackHtml + "</div>" + (details.length ? '<div class="quota-meta">' + details.join("") + "</div>" : "") + note + "</div>";
   }
   function renderQuotaSection(data) {
     const slots = data.slots ?? [];
@@ -263,23 +276,35 @@
     const id = escapeHtml(data.id);
     const level = data.level?.trim();
     const badgeHtml = level ? '<span class="service-badge glm-level-badge">' + escapeHtml(level.toUpperCase()) + "</span>" : "";
-    return '<article class="service-card glm-card" id="glm-card-' + id + '" data-service-card="' + id + '" aria-labelledby="service-title-' + id + '">' + renderServiceHeader(data, { serviceLabel: "GLM Coding Plan (CN)", badgeHtml, renewal: data.nextRenewTime }) + renderStaleNotice(data) + renderQuotaSection(data) + renderGlmPeakHint() + renderGlmExtrasSection(data) + renderGlmDetailSection(data, state) + "</article>";
+    return '<article class="service-card glm-card" id="glm-card-' + id + '" data-service-card="' + id + '" aria-labelledby="service-title-' + id + '">' + renderServiceHeader(data, { serviceLabel: "GLM Coding Plan", badgeHtml, renewal: formatRenewalWithCountdown(data.nextRenewTime) }) + renderStaleNotice(data) + renderQuotaSection(data) + renderGlmMcpInlineDetails(data) + renderGlmPeakHint(data) + renderGlmExtrasSection(data) + renderGlmDetailSection(data, state) + "</article>";
   }
-  function renderGlmPeakHint() {
+  function renderGlmPeakHint(data) {
+    if (data.peakHintEligible !== true) return "";
     const peak = getGlmPeakState();
     return '<div class="glm-peak-hint' + (peak.isPeak ? " is-peak" : "") + '" role="status"><span class="glm-peak-label">\u8BA1\u8D39\u65F6\u6BB5</span><span class="glm-peak-value">' + escapeHtml(peak.text) + "</span></div>";
   }
-  function formatResetCardLine(count, expiry) {
-    return expiry ? `${count} \u5F20 \xB7 \u6709\u6548\u81F3 ${expiry}` : `${count} \u5F20`;
+  function formatRenewalWithCountdown(value) {
+    if (!value) {
+      return void 0;
+    }
+    const ts = Date.parse(value);
+    if (Number.isNaN(ts)) {
+      return value;
+    }
+    const days = Math.ceil((ts - Date.now()) / 864e5);
+    return days > 0 ? `${value}\uFF08\u7EA6${days}\u5929\u540E\uFF09` : value;
   }
-  function renderUseResetCardButton(svcId, resetType, card) {
-    if (!card) return "";
-    const grantAttr = card.grantType ? ' data-grant-type="' + escapeHtml(card.grantType) + '"' : "";
-    return '<button type="button" class="btn btn-sm btn-secondary glm-use-reset-card" data-svc-id="' + escapeHtml(svcId) + '" data-reset-type="' + resetType + '" data-record-id="' + card.recordId + '"' + grantAttr + ' data-focus-key="glm-use-reset-' + escapeHtml(svcId) + "-" + resetType + '">' + renderIcon("refresh-cw") + "\u4F7F\u7528</button>";
+  function renderGlmMcpInlineDetails(data) {
+    const details = (data.mcpUsageDetails ?? []).filter((item) => item.usage > 0);
+    if (details.length === 0) return "";
+    return '<div class="glm-mcp-inline" role="status">MCP \u660E\u7EC6\uFF1A' + escapeHtml(details.map((item) => `${item.toolCode} ${item.usage} \u6B21`).join(" \xB7 ")) + "</div>";
+  }
+  function renderResetCardRows(label, cards) {
+    return (cards ?? []).map(
+      (card) => '<div class="glm-extra-item"><span class="glm-extra-label">' + escapeHtml(label) + '</span><span class="glm-extra-value">' + escapeHtml(card.expireTime ?? "\u6709\u6548\u671F\u672A\u77E5") + "</span></div>"
+    ).join("");
   }
   function formatCreditsPacks(info) {
-    const hasBalance = (info.remaining ?? 0) > 0 || (info.packs ?? 0) > 0;
-    if (!hasBalance) return "\u65E0\u52A0\u6CB9\u5305";
     const balance = info.remaining != null && info.total != null ? `${fmtNum(info.remaining)} / ${fmtNum(info.total)} \u79EF\u5206` : info.remaining != null ? `${fmtNum(info.remaining)} \u79EF\u5206\u5269\u4F59` : "\u4F59\u989D\u6682\u4E0D\u53EF\u7528";
     const packs = info.packs != null ? ` \xB7 ${info.packs} \u4E2A\u5305` : "";
     const expiry = info.nearestExpireTime ? ` \xB7 \u6700\u8FD1\u5230\u671F ${fmtDateTime(new Date(info.nearestExpireTime))}` : "";
@@ -311,21 +336,22 @@
   function renderGlmExtrasSection(data) {
     const resetCards = data.extras?.resetCards;
     const creditsPacks = data.extras?.creditsPacks;
-    if (!resetCards && !creditsPacks) return "";
-    const resetHtml = resetCards ? '<div class="glm-extra-item"><span class="glm-extra-label">5\u5C0F\u65F6\u91CD\u7F6E\u5361</span><span class="glm-extra-value">' + escapeHtml(formatResetCardLine(resetCards.fiveHourAvailable, resetCards.fiveHourNearestExpiry)) + "</span>" + renderUseResetCardButton(data.id, "FIVE_HOUR", resetCards.fiveHourCards?.[0]) + '</div><div class="glm-extra-item"><span class="glm-extra-label">\u6BCF\u5468\u91CD\u7F6E\u5361</span><span class="glm-extra-value">' + escapeHtml(formatResetCardLine(resetCards.weekAvailable, resetCards.weekNearestExpiry)) + "</span>" + renderUseResetCardButton(data.id, "WEEK", resetCards.weekCards?.[0]) + "</div>" : "";
-    const activePack = creditsPacks ? formatActiveCreditsPack(creditsPacks) : void 0;
-    const creditsHtml = creditsPacks ? '<div class="glm-extra-item"><span class="glm-extra-label">\u52A0\u6CB9\u5305</span><span class="glm-extra-value">' + escapeHtml(formatCreditsPacks(creditsPacks)) + "</span></div>" + (activePack ? '<div class="glm-extra-item"><span class="glm-extra-label">\u751F\u6548\u4E2D\u52A0\u6CB9\u5305</span><span class="glm-extra-value">' + escapeHtml(activePack) + "</span></div>" : "") : "";
+    const resetHtml = resetCards ? renderResetCardRows("5h\u91CD\u7F6E", resetCards.fiveHourCards) + renderResetCardRows("\u5468\u91CD\u7F6E", resetCards.weekCards) : "";
+    const hasCreditsPacks = !!creditsPacks && ((creditsPacks.remaining ?? 0) > 0 || (creditsPacks.total ?? 0) > 0 || (creditsPacks.orders?.length ?? 0) > 0);
+    const activePack = hasCreditsPacks ? formatActiveCreditsPack(creditsPacks) : void 0;
+    const creditsHtml = hasCreditsPacks && creditsPacks ? '<div class="glm-extra-item"><span class="glm-extra-label">\u52A0\u6CB9\u5305</span><span class="glm-extra-value">' + escapeHtml(formatCreditsPacks(creditsPacks)) + "</span></div>" + (activePack ? '<div class="glm-extra-item"><span class="glm-extra-label">\u751F\u6548\u4E2D\u52A0\u6CB9\u5305</span><span class="glm-extra-value">' + escapeHtml(activePack) + "</span></div>" : "") : "";
     const warnings = [];
     if (resetCards && isWithinDays(parseExpiryTime(resetCards.fiveHourNearestExpiry), 7)) {
-      warnings.push(`5\u5C0F\u65F6\u91CD\u7F6E\u5361 ${resetCards.fiveHourNearestExpiry} \u5230\u671F`);
+      warnings.push(`5h\u91CD\u7F6E ${resetCards.fiveHourNearestExpiry} \u5230\u671F`);
     }
     if (resetCards && isWithinDays(parseExpiryTime(resetCards.weekNearestExpiry), 7)) {
-      warnings.push(`\u6BCF\u5468\u91CD\u7F6E\u5361 ${resetCards.weekNearestExpiry} \u5230\u671F`);
+      warnings.push(`\u5468\u91CD\u7F6E ${resetCards.weekNearestExpiry} \u5230\u671F`);
     }
-    if (creditsPacks && isWithinDays(creditsPacks.nearestExpireTime, 7)) {
+    if (hasCreditsPacks && creditsPacks && isWithinDays(creditsPacks.nearestExpireTime, 7)) {
       warnings.push(`\u52A0\u6CB9\u5305 ${fmtDateTime(new Date(creditsPacks.nearestExpireTime ?? 0))} \u5230\u671F`);
     }
     const warningHtml = warnings.length > 0 ? '<div class="glm-extra-item glm-extra-warning"><span class="glm-extra-label">\u4E34\u671F\u63D0\u9192</span><span class="glm-extra-value">' + escapeHtml(warnings.join("\uFF1B")) + "</span></div>" : "";
+    if (!resetHtml && !creditsHtml && !warningHtml) return "";
     return '<section class="glm-extras-section" aria-label="\u9644\u52A0\u6743\u76CA"><div class="glm-extras-title">\u9644\u52A0\u6743\u76CA</div><div class="glm-extras-list">' + resetHtml + creditsHtml + warningHtml + "</div></section>";
   }
   function getModelColor(modelName) {
@@ -375,7 +401,7 @@
     const kpiItems = [];
     if (usage.unit === "credits") {
       if (usage.cacheHitRate != null && Number.isFinite(usage.cacheHitRate)) {
-        kpiItems.push("Cache \u547D\u4E2D\u7387 " + usage.cacheHitRate.toFixed(1) + "%");
+        kpiItems.push("Cache \u547D\u4E2D\u7387 " + usage.cacheHitRate.toFixed(2) + "%");
       }
       const avgCredits = usage.avgCredits;
       if (avgCredits != null && Number.isFinite(avgCredits)) {
@@ -394,13 +420,18 @@
     const kpiHtml = kpiItems.length > 0 ? '<div class="glm-kpi-row">' + kpiItems.map((item) => '<span class="glm-kpi-item">' + escapeHtml(item) + "</span>").join("") + "</div>" : "";
     return chart + kpiHtml + '<div class="glm-summary-row">' + totalItem + summaryItems + "</div>";
   }
-  function renderGlmToolDetail(usage, range) {
-    const chart = renderGlmChart(usage.toolSeries, usage.xTime, "calls", range, usage.unit);
+  function renderGlmToolDetail(usage, range, data) {
+    const details = data?.mcpUsageDetails ?? [];
+    const hasQuotaBreakdown = usage.toolSeries.length === 0 && details.length > 0;
+    const chart = hasQuotaBreakdown ? "" : renderGlmChart(usage.toolSeries, usage.xTime, "calls", range, usage.unit);
     const unitSuffix = usage.unit === "credits" ? " \u79EF\u5206" : " \u6B21";
     const summaryItems = usage.toolSummary.map(
       (t) => '<div class="glm-summary-item"><span class="glm-summary-dot" style="background:' + getToolColor(t.toolCode) + '"></span><span class="glm-summary-name">' + escapeHtml(t.toolName.replace(/\s*MCP$/, "")) + '</span><span class="glm-summary-value">' + fmtNum(t.totalUsageCount) + unitSuffix + "</span></div>"
     ).join("");
-    return chart + '<div class="glm-summary-row">' + summaryItems + "</div>";
+    const breakdownHtml = hasQuotaBreakdown ? '<div class="glm-summary-row glm-mcp-breakdown">' + details.map(
+      (item) => '<div class="glm-summary-item"><span class="glm-summary-dot" style="background:' + getToolColor(item.toolCode) + '"></span><span class="glm-summary-name">' + escapeHtml(item.toolCode) + '</span><span class="glm-summary-value">' + fmtNum(item.usage) + " \u6B21</span></div>"
+    ).join("") + "</div>" : "";
+    return chart + breakdownHtml + '<div class="glm-summary-row">' + summaryItems + "</div>";
   }
   function renderGlmChart(series, xTime, valueKey, range, unit = "tokens") {
     if (!series || series.length === 0 || !xTime || xTime.length === 0) {
@@ -488,7 +519,7 @@
     if (detailState?.status === "error") statusHtml = renderGlmDetailError(state, detailState.message, Boolean(usage));
     let usageHtml = "";
     if (usage) {
-      usageHtml = state.mainTab === "model" ? renderGlmModelDetail(usage, state.subTab, state.data) : renderGlmToolDetail(usage, state.subTab);
+      usageHtml = state.mainTab === "model" ? renderGlmModelDetail(usage, state.subTab, state.data) : renderGlmToolDetail(usage, state.subTab, state.data);
     } else if (detailState?.status === "ok") {
       usageHtml = '<div class="glm-detail-empty" role="status">\u5F53\u524D\u8303\u56F4\u6682\u65E0' + (state.mainTab === "model" ? "\u6A21\u578B" : "\u5DE5\u5177") + "\u7528\u91CF\u6570\u636E</div>";
     } else if (detailState?.status !== "loading" && detailState?.status !== "error") {
@@ -555,20 +586,6 @@
         switchGlmSubTab(subTab.dataset.svcId, subTab.dataset.range);
         return;
       }
-      const useResetCard = target.closest(".glm-use-reset-card");
-      if (useResetCard?.dataset.svcId && useResetCard.dataset.resetType && useResetCard.dataset.recordId) {
-        useResetCard.setAttribute("aria-disabled", "true");
-        vscodeApi.postMessage({
-          command: "useGlmResetCard",
-          data: {
-            serviceId: useResetCard.dataset.svcId,
-            resetType: useResetCard.dataset.resetType,
-            recordId: Number(useResetCard.dataset.recordId),
-            grantType: useResetCard.dataset.grantType
-          }
-        });
-        return;
-      }
       const retry = target.closest(".glm-detail-retry");
       if (retry?.dataset.svcId && retry.dataset.range) {
         retry.setAttribute("aria-disabled", "true");
@@ -580,14 +597,41 @@
     });
   }
 
+  // src/services/kimi/format.ts
+  function currencySymbol(currency) {
+    if (currency === "CNY") return "\xA5";
+    if (currency === "USD") return "$";
+    if (currency === "EUR") return "\u20AC";
+    return currency;
+  }
+  function formatMoneyAmount(value, currency) {
+    const text = Number.isInteger(value) ? String(value) : value.toFixed(2);
+    return `${currencySymbol(currency)}${text}`;
+  }
+  function hasKimiExtraUsage(info) {
+    return !!info && (info.remaining > 0 || info.total > 0);
+  }
+  function formatKimiExtraUsageInfo(info) {
+    const parts = [`${formatMoneyAmount(info.remaining, info.currency)} / ${formatMoneyAmount(info.total, info.currency)}`];
+    if (info.monthlyLimit != null) {
+      parts.push(`\u672C\u6708 ${formatMoneyAmount(info.monthlyUsed ?? 0, info.currency)} / ${formatMoneyAmount(info.monthlyLimit, info.currency)}`);
+    }
+    return parts.join(" \xB7 ");
+  }
+
   // src/webview/cards/kimi.ts
+  function renderKimiExtras(data) {
+    const extraUsage = data.extraUsage;
+    if (!extraUsage || !hasKimiExtraUsage(extraUsage)) return "";
+    return '<section class="kimi-extras-section" aria-label="\u9644\u52A0\u6743\u76CA"><div class="kimi-extras-title">\u9644\u52A0\u6743\u76CA</div><div class="kimi-extra-item"><span class="kimi-extra-label">\u52A0\u6CB9\u5305</span><span class="kimi-extra-value">' + escapeHtml(formatKimiExtraUsageInfo(extraUsage)) + "</span></div></section>";
+  }
   function registerKimiCard() {
     registerServiceTemplate("kimi", function renderCard2(data) {
       const id = escapeHtml(data.id);
       const level = data.level?.trim();
       const badgeHtml = level ? '<span class="service-badge badge-kimi">\u4F1A\u5458 \xB7 ' + escapeHtml(level) + "</span>" : "";
       const membershipNote = level ? "" : '<p class="kimi-membership-note">\u4F1A\u5458\u7B49\u7EA7\u6682\u4E0D\u53EF\u7528\uFF0C\u914D\u989D\u4E0D\u53D7\u5F71\u54CD</p>';
-      return '<article class="service-card kimi-card" id="kimi-card-' + id + '" data-service-card="' + id + '" aria-labelledby="service-title-' + id + '">' + renderServiceHeader(data, { serviceLabel: "Kimi Membership", badgeHtml }) + renderStaleNotice(data) + renderQuotaSection(data) + membershipNote + "</article>";
+      return '<article class="service-card kimi-card" id="kimi-card-' + id + '" data-service-card="' + id + '" aria-labelledby="service-title-' + id + '">' + renderServiceHeader(data, { serviceLabel: "Kimi Membership", badgeHtml }) + renderStaleNotice(data) + renderQuotaSection(data) + renderKimiExtras(data) + membershipNote + "</article>";
     });
   }
 
@@ -597,6 +641,24 @@
   function getServiceSettings(kind) {
     return serviceSettingsMap.find((s) => s.kind === kind);
   }
+  function renderEndpointControl(meta, p) {
+    if (!meta.endpointEditable) return "";
+    const id = escapeHtml(p.id);
+    const hintId = "service-endpoint-hint-" + id;
+    const current = p.endpoint ?? "";
+    if (meta.endpointOptions && meta.endpointOptions.length > 0) {
+      const known = new Set(meta.endpointOptions.map((option) => option.value));
+      const options = [...meta.endpointOptions];
+      if (current && !known.has(current)) {
+        options.push({ label: "\u5F53\u524D\u81EA\u5B9A\u4E49", value: current });
+      }
+      const optionsHtml = options.map(
+        (option) => '<option value="' + escapeHtml(option.value) + '"' + (option.value === current ? " selected" : "") + ">" + escapeHtml(option.label) + "</option>"
+      ).join("");
+      return '<div class="form-group"><label class="form-label" for="service-endpoint-' + id + '">API \u5730\u5740</label><select class="form-input svc-endpoint" id="service-endpoint-' + id + '" aria-describedby="' + hintId + '">' + optionsHtml + "</select></div>";
+    }
+    return '<div class="form-group"><label class="form-label" for="service-endpoint-' + id + '">API \u5730\u5740</label><input type="url" class="form-input svc-endpoint" id="service-endpoint-' + id + '" value="' + escapeHtml(current) + '" placeholder="' + escapeHtml(meta.endpointPlaceholder ?? "https://api.example.com") + '" autocomplete="off" spellcheck="false" inputmode="url"></div>';
+  }
   function renderServiceItem(p, keys) {
     const meta = getServiceSettings(p.kind);
     const id = escapeHtml(p.id);
@@ -604,23 +666,14 @@
     const kindLabel = meta?.displayName ?? p.kind;
     const confirmId = "remove-confirm-" + id;
     const removeButton = '<button type="button" class="btn btn-sm btn-danger remove-service-btn" aria-label="\u79FB\u9664 ' + name + ' \u670D\u52A1" aria-expanded="false" aria-controls="' + confirmId + '">' + renderIcon("trash-2") + "\u79FB\u9664\u670D\u52A1</button>";
-    const confirmHtml = '<div class="inline-confirm" id="' + confirmId + '" data-confirm-panel role="group" aria-labelledby="' + confirmId + '-title" hidden><strong class="confirm-title" id="' + confirmId + '-title">\u79FB\u9664 ' + name + '\uFF1F</strong><p class="confirm-copy">\u5C06\u5220\u9664\u6B64\u670D\u52A1\u548C\u672C\u673A API Key\u3002\u4E4B\u540E\u53EF\u4EE5\u91CD\u65B0\u6DFB\u52A0\u670D\u52A1\u5E76\u518D\u6B21\u8F93\u5165\u5BC6\u94A5\u3002</p><div class="confirm-actions"><button type="button" class="btn btn-sm btn-secondary confirm-cancel">\u53D6\u6D88</button><button type="button" class="btn btn-sm btn-danger confirm-remove">\u7EE7\u7EED\u79FB\u9664</button></div></div>';
+    const confirmHtml = '<div class="inline-confirm" id="' + confirmId + '" data-confirm-panel role="group" aria-labelledby="' + confirmId + '-title" hidden><strong class="confirm-title" id="' + confirmId + '-title">\u79FB\u9664 ' + name + '\uFF1F</strong><p class="confirm-copy">\u5C06\u5220\u9664\u6B64\u670D\u52A1\u548C\u672C\u673A API Key\uFF0C\u64CD\u4F5C\u4E0D\u53EF\u64A4\u9500\u3002</p><div class="confirm-actions"><button type="button" class="btn btn-sm btn-secondary confirm-cancel">\u53D6\u6D88</button><button type="button" class="btn btn-sm btn-danger confirm-remove">\u7EE7\u7EED\u79FB\u9664</button></div></div>';
     if (!meta) {
       return '<section class="service-item" data-id="' + id + '" aria-labelledby="service-kind-' + id + '"><div class="svc-row-kind"><h3 class="svc-kind-label" id="service-kind-' + id + '" data-kind="' + escapeHtml(p.kind) + '">' + escapeHtml(kindLabel) + '</h3></div><div class="form-group"><span class="form-label">\u663E\u793A\u540D\u79F0</span><div class="form-value">' + name + '</div></div><div class="form-group"><span class="form-label">\u670D\u52A1\u7C7B\u578B</span><div class="form-value"><code>' + escapeHtml(p.kind) + '</code></div></div><div class="form-row-hint"><span class="form-hint">' + renderIcon("circle-alert") + '\u4E0D\u652F\u6301\u7684\u670D\u52A1\u7C7B\u578B\uFF1B\u4EC5\u53EF\u67E5\u770B\u914D\u7F6E\u6216\u79FB\u9664\u6B64\u670D\u52A1\u3002</span></div><div class="svc-row-actions">' + removeButton + "</div>" + confirmHtml + "</section>";
     }
     const placeholder = meta.keyPlaceholder;
     const key = keys[p.id] ?? "";
-    const hintId = "service-key-hint-" + id;
-    let hintHtml = '<div class="form-row-hint" id="' + hintId + '">';
-    if (meta.keyHint) hintHtml += '<span class="form-hint">' + escapeHtml(meta.keyHint) + "</span>";
-    hintHtml += '<span class="form-hint key-state-hint">\u4FDD\u6301\u63A9\u7801\u4E0D\u53D8\u4F1A\u4FDD\u7559\u73B0\u6709\u5BC6\u94A5\uFF1B\u6E05\u7A7A\u540E\u4FDD\u5B58\u5C06\u5220\u9664\u5BC6\u94A5\uFF1B\u8F93\u5165\u65B0\u503C\u540E\u4FDD\u5B58\u5C06\u66FF\u6362\u5BC6\u94A5\u3002</span>';
-    if (meta.showHelpButton) {
-      hintHtml += '<button type="button" class="btn btn-link svc-help-btn" data-help-cmd="' + escapeHtml(meta.helpCommand) + '" aria-label="\u83B7\u53D6 ' + escapeHtml(kindLabel) + ' \u5BC6\u94A5\u5E2E\u52A9">' + renderIcon("circle-help") + "\u5982\u4F55\u83B7\u53D6\u5BC6\u94A5\uFF1F</button>";
-    }
-    hintHtml += "</div>";
-    const authHtml = '<div class="form-group"><span class="form-label">\u8BA4\u8BC1\u65B9\u5F0F</span><div class="form-value">\u624B\u52A8 API Key <span class="form-hint">\u4EC5\u4FDD\u5B58\u5728\u672C\u673A Secret Storage</span></div></div><div class="form-group"><label class="form-label" for="service-key-' + id + '">API Key</label><input type="password" class="form-input svc-key" id="service-key-' + id + '" placeholder="' + escapeHtml(placeholder) + '" value="' + escapeHtml(key) + '" autocomplete="off" spellcheck="false" aria-describedby="' + hintId + '">' + hintHtml + "</div>";
-    const endpointHintId = "service-endpoint-hint-" + id;
-    const endpointHtml = meta.endpointEditable ? '<div class="form-group"><label class="form-label" for="service-endpoint-' + id + '">API \u5730\u5740</label><input type="url" class="form-input svc-endpoint" id="service-endpoint-' + id + '" value="' + escapeHtml(p.endpoint ?? "") + '" placeholder="' + escapeHtml(meta.endpointPlaceholder ?? "https://api.example.com") + '" autocomplete="off" spellcheck="false" inputmode="url" aria-describedby="' + endpointHintId + '"><span class="form-hint" id="' + endpointHintId + '">\u652F\u6301\u5BF9\u5E94\u670D\u52A1\u7684\u5B98\u65B9 API \u5730\u5740\uFF1B\u7559\u7A7A\u4F7F\u7528\u9ED8\u8BA4\u5730\u5740\u3002</span></div>' : "";
+    const authHtml = '<div class="form-group"><label class="form-label" for="service-key-' + id + '">API Key</label><input type="password" class="form-input svc-key" id="service-key-' + id + '" placeholder="' + escapeHtml(placeholder) + '" value="' + escapeHtml(key) + '" autocomplete="off" spellcheck="false"></div>';
+    const endpointHtml = renderEndpointControl(meta, p);
     const actionsHtml = '<div class="svc-row-actions">' + removeButton + '<button type="button" class="btn btn-sm btn-primary save-service-btn" aria-label="\u4FDD\u5B58 ' + name + ' \u914D\u7F6E">' + renderIcon("save") + "\u4FDD\u5B58\u914D\u7F6E</button></div>" + confirmHtml;
     const nameInput = '<div class="form-group"><label class="form-label" for="service-name-' + id + '">\u663E\u793A\u540D\u79F0</label><input type="text" class="form-input svc-name" id="service-name-' + id + '" value="' + name + '" placeholder="\u663E\u793A\u540D\u79F0" required maxlength="100"></div>';
     return '<section class="service-item" data-id="' + id + '" aria-labelledby="service-kind-' + id + '"><div class="svc-row-kind"><h3 class="svc-kind-label" id="service-kind-' + id + '" data-kind="' + escapeHtml(p.kind) + '">' + escapeHtml(kindLabel) + "</h3></div>" + nameInput + authHtml + endpointHtml + actionsHtml + "</section>";
@@ -630,15 +683,14 @@
     const options = serviceSettingsMap.map(
       (s) => '<option value="' + escapeHtml(s.kind) + '">' + escapeHtml(s.displayName) + "</option>"
     ).join("");
-    const empty = settings.profiles.length === 0 ? '<div class="settings-empty">\u5C1A\u672A\u6DFB\u52A0\u670D\u52A1\u3002\u9009\u62E9\u670D\u52A1\u7C7B\u578B\u5E76\u6DFB\u52A0\uFF0C\u7136\u540E\u8F93\u5165\u5BF9\u5E94 API Key\u3002</div>' : "";
-    return '<section class="settings-section" aria-labelledby="services-settings-title"><h2 class="settings-title" id="services-settings-title">\u670D\u52A1\u8FDE\u63A5</h2><p class="settings-description">\u914D\u7F6E\u663E\u793A\u540D\u79F0\u4E0E API Key\u3002\u5BC6\u94A5\u4EC5\u7528\u4E8E\u5411\u5BF9\u5E94\u5B98\u65B9 API \u67E5\u8BE2\u914D\u989D\u3002</p><div class="section-header"><div class="add-service-row"><label class="sr-only" for="new-service-kind">\u670D\u52A1\u7C7B\u578B</label><select class="form-input add-service-select" id="new-service-kind">' + options + '</select><button type="button" class="btn btn-sm btn-primary" id="add-service-btn">' + renderIcon("plus") + '\u6DFB\u52A0\u670D\u52A1</button></div></div><div id="services-list">' + items + empty + "</div></section>";
+    return '<section class="settings-section" aria-labelledby="services-settings-title"><h2 class="settings-title" id="services-settings-title">\u670D\u52A1\u8FDE\u63A5</h2><div class="section-header"><div class="add-service-row"><label class="sr-only" for="new-service-kind">\u670D\u52A1\u7C7B\u578B</label><select class="form-input add-service-select" id="new-service-kind">' + options + '</select><button type="button" class="btn btn-sm btn-primary" id="add-service-btn">' + renderIcon("plus") + '\u6DFB\u52A0\u670D\u52A1</button></div></div><div id="services-list">' + items + "</div></section>";
   }
   function renderGlobalField(field, label, value, hint) {
     const rule = GLOBAL_SETTING_RULES[field];
     return '<div class="form-group" data-global-field="' + field + '"><label class="form-label" for="' + field + '">' + label + '</label><input type="number" id="' + field + '" class="form-input" value="' + escapeHtml(String(value)) + '" required min="' + rule.min + '" max="' + rule.max + '" step="' + rule.step + '" inputmode="' + (field === "warnThreshold" ? "decimal" : "numeric") + '" aria-describedby="' + field + "-hint " + field + '-error"><span class="form-hint" id="' + field + '-hint">' + hint + '</span><span class="form-error" id="' + field + '-error" role="alert"></span></div>';
   }
   function renderGlobalSettings(settings) {
-    return '<section class="settings-section" aria-labelledby="global-settings-title"><h2 class="settings-title" id="global-settings-title">\u5168\u5C40\u8BBE\u7F6E</h2><p class="settings-description">\u63A7\u5236\u81EA\u52A8\u5237\u65B0\u3001\u914D\u989D\u9884\u8B66\u4E0E\u79BB\u5F00\u68C0\u6D4B\u3002</p>' + renderGlobalField("refreshInterval", "\u81EA\u52A8\u5237\u65B0\u95F4\u9694\uFF08\u79D2\uFF09", settings.refreshInterval, "0 \u8868\u793A\u7981\u7528\uFF0C\u9ED8\u8BA4 60 \u79D2\uFF1B\u53EF\u8BBE 0\uFF5E86400\uFF0C\u4EE5 60 \u79D2\u4E3A\u6B65\u957F\u3002") + renderGlobalField("warnThreshold", "\u9884\u8B66\u9608\u503C\uFF080\u20131\uFF09", settings.warnThreshold, "\u4F7F\u7528\u7387\u8FBE\u5230\u6B64\u6BD4\u4F8B\u65F6\u53D1\u9001\u9884\u8B66\uFF0C\u9ED8\u8BA4 0.8\uFF1B\u4EE5 0.05 \u4E3A\u6B65\u957F\u3002") + renderGlobalField("afkThreshold", "\u79BB\u5F00\u68C0\u6D4B\uFF08\u79D2\uFF09", settings.afkThreshold, "\u65E0\u64CD\u4F5C\u8D85\u8FC7\u6B64\u65F6\u957F\u540E\u6682\u505C\u81EA\u52A8\u5237\u65B0\uFF1B0 \u8868\u793A\u7981\u7528\uFF0C\u9ED8\u8BA4 1 \u5C0F\u65F6\uFF1B\u6700\u5927 86400 \u79D2\u3002") + '<div class="form-actions"><button type="button" class="btn btn-primary" id="save-global-btn"' + (globalSavePending ? ' disabled aria-busy="true"' : ' aria-busy="false"') + ">" + renderIcon(globalSavePending ? "loader-circle" : "save") + (globalSavePending ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u5168\u5C40\u914D\u7F6E") + '</button></div><div class="form-status" id="save-global-status" role="status" aria-live="polite" aria-atomic="true"></div><div class="danger-zone" aria-labelledby="reset-data-title"><h3 class="settings-title" id="reset-data-title">\u91CD\u7F6E\u6240\u6709\u6570\u636E</h3><p class="settings-description">\u5220\u9664\u5168\u90E8\u670D\u52A1\u3001API Key \u548C\u5386\u53F2\u8BB0\u5F55\u3002VSCode \u8BBE\u7F6E\u4F1A\u4FDD\u7559\uFF0C\u6B64\u64CD\u4F5C\u4E0D\u53EF\u64A4\u9500\u3002</p><button type="button" class="btn btn-danger" id="reset-data-btn" aria-expanded="false" aria-controls="reset-data-confirm">\u91CD\u7F6E\u6240\u6709\u6570\u636E</button><div class="inline-confirm" id="reset-data-confirm" data-confirm-panel role="group" aria-labelledby="reset-data-confirm-title" hidden><strong class="confirm-title" id="reset-data-confirm-title">\u786E\u5B9A\u7EE7\u7EED\u91CD\u7F6E\uFF1F</strong><p class="confirm-copy">\u91CD\u7F6E\u540E\u65E0\u6CD5\u6062\u590D\u3002\u5982\u679C\u4ECD\u9700\u8FD9\u4E9B API Key\uFF0C\u8BF7\u53D6\u6D88\u5E76\u5148\u81EA\u884C\u5907\u4EFD\u3002</p><div class="confirm-actions"><button type="button" class="btn btn-sm btn-secondary confirm-cancel">\u53D6\u6D88</button><button type="button" class="btn btn-sm btn-danger confirm-reset">\u7EE7\u7EED\u91CD\u7F6E</button></div></div></div></section>';
+    return '<section class="settings-section" aria-labelledby="global-settings-title"><h2 class="settings-title" id="global-settings-title">\u5168\u5C40\u8BBE\u7F6E</h2>' + renderGlobalField("refreshInterval", "\u81EA\u52A8\u5237\u65B0\u95F4\u9694\uFF08\u79D2\uFF09", settings.refreshInterval, "0 \u8868\u793A\u7981\u7528\uFF0C\u9ED8\u8BA4 60 \u79D2\uFF1B\u53EF\u8BBE 0\uFF5E86400\uFF0C\u4EE5 60 \u79D2\u4E3A\u6B65\u957F\u3002") + renderGlobalField("warnThreshold", "\u9884\u8B66\u9608\u503C\uFF080\u20131\uFF09", settings.warnThreshold, "\u4F7F\u7528\u7387\u8FBE\u5230\u6B64\u6BD4\u4F8B\u65F6\u53D1\u9001\u9884\u8B66\uFF0C\u9ED8\u8BA4 0.8\uFF1B\u4EE5 0.05 \u4E3A\u6B65\u957F\u3002") + renderGlobalField("afkThreshold", "\u79BB\u5F00\u68C0\u6D4B\uFF08\u79D2\uFF09", settings.afkThreshold, "\u65E0\u64CD\u4F5C\u8D85\u8FC7\u6B64\u65F6\u957F\u540E\u6682\u505C\u81EA\u52A8\u5237\u65B0\uFF1B0 \u8868\u793A\u7981\u7528\uFF0C\u9ED8\u8BA4 1 \u5C0F\u65F6\uFF1B\u6700\u5927 86400 \u79D2\u3002") + '<div class="form-actions"><button type="button" class="btn btn-primary" id="save-global-btn"' + (globalSavePending ? ' disabled aria-busy="true"' : ' aria-busy="false"') + ">" + renderIcon(globalSavePending ? "loader-circle" : "save") + (globalSavePending ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u5168\u5C40\u914D\u7F6E") + '</button></div><div class="form-status" id="save-global-status" role="status" aria-live="polite" aria-atomic="true"></div><div class="danger-zone" aria-labelledby="reset-data-title"><h3 class="settings-title" id="reset-data-title">\u91CD\u7F6E\u6240\u6709\u6570\u636E</h3><p class="settings-description">\u5220\u9664\u670D\u52A1\u3001\u5BC6\u94A5\u4E0E\u5386\u53F2\uFF1B\u4FDD\u7559 VSCode \u8BBE\u7F6E\uFF0C\u4E0D\u53EF\u64A4\u9500\u3002</p><button type="button" class="btn btn-danger" id="reset-data-btn" aria-expanded="false" aria-controls="reset-data-confirm">\u91CD\u7F6E\u6240\u6709\u6570\u636E</button><div class="inline-confirm" id="reset-data-confirm" data-confirm-panel role="group" aria-labelledby="reset-data-confirm-title" hidden><strong class="confirm-title" id="reset-data-confirm-title">\u786E\u5B9A\u7EE7\u7EED\u91CD\u7F6E\uFF1F</strong><p class="confirm-copy">\u64CD\u4F5C\u4E0D\u53EF\u64A4\u9500\uFF0C\u8BF7\u5148\u5907\u4EFD\u9700\u8981\u4FDD\u7559\u7684 API Key\u3002</p><div class="confirm-actions"><button type="button" class="btn btn-sm btn-secondary confirm-cancel">\u53D6\u6D88</button><button type="button" class="btn btn-sm btn-danger confirm-reset">\u7EE7\u7EED\u91CD\u7F6E</button></div></div></div></section>';
   }
   function bindInlineConfirmation(container, trigger, onConfirm, onDismiss) {
     const panel = container.querySelector("[data-confirm-panel]");

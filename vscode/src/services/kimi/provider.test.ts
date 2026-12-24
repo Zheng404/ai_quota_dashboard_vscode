@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
 	isKimiCodeApiKey,
-	parseCodeUsageSlot,
 	parseCodeLimitsSlot,
 	kimiProvider,
+	clearKimiMembershipCache,
+	clearKimiMembershipCacheForTest,
 } from './provider';
 import { KIMI_CODE_API_BASE, KIMI_CODE_API_BASE_GLOBAL } from './constants';
 import { KimiServiceData } from './types';
@@ -37,66 +38,6 @@ describe('isKimiCodeApiKey', () => {
 	it('rejects empty or non-string input', () => {
 		expect(isKimiCodeApiKey('')).toBe(false);
 		expect(isKimiCodeApiKey(undefined as unknown as string)).toBe(false);
-	});
-});
-
-describe('parseCodeUsageSlot', () => {
-	it('returns undefined for missing usage', () => {
-		expect(parseCodeUsageSlot(undefined)).toBeUndefined();
-	});
-
-	it('uses usedPercent when present', () => {
-		const slot = parseCodeUsageSlot({
-			usedPercent: 42,
-			used: 420,
-			limit: 1000,
-			resetAt: '2026-01-05T00:00:00Z',
-		});
-		expect(slot?.label).toBe('本周用量');
-		expect(slot?.percent).toBe(42);
-		expect(slot?.used).toBe(420);
-		expect(slot?.limit).toBe(1000);
-		expect(slot?.resetsAt).toBe(Date.parse('2026-01-05T00:00:00Z'));
-	});
-
-	it('falls back to used/limit when usedPercent missing', () => {
-		const slot = parseCodeUsageSlot({ used: 250, limit: 1000 });
-		expect(slot?.percent).toBe(25);
-	});
-
-	it('accepts string-typed used/limit', () => {
-		const slot = parseCodeUsageSlot({ used: '250', limit: '500' });
-		expect(slot?.percent).toBe(50);
-		expect(slot?.used).toBe(250);
-		expect(slot?.limit).toBe(500);
-	});
-
-	it('defaults percent to 0 when all fields missing', () => {
-		const slot = parseCodeUsageSlot({});
-		expect(slot?.percent).toBe(0);
-		expect(slot?.used).toBeUndefined();
-		expect(slot?.limit).toBeUndefined();
-		expect(slot?.resetsAt).toBeUndefined();
-	});
-
-	it('does not coerce null, undefined or whitespace counters to zero', () => {
-		const nullSlot = parseCodeUsageSlot({ usedPercent: 10, used: null as unknown as string, limit: undefined });
-		const blankSlot = parseCodeUsageSlot({ usedPercent: 10, used: ' \n', limit: '\t' });
-
-		expect(nullSlot?.used).toBeUndefined();
-		expect(nullSlot?.limit).toBeUndefined();
-		expect(blankSlot?.used).toBeUndefined();
-		expect(blankSlot?.limit).toBeUndefined();
-	});
-
-	it('parses unix-seconds resetAt into milliseconds', () => {
-		const slot = parseCodeUsageSlot({ usedPercent: 10, resetAt: 1767225600 });
-		expect(slot?.resetsAt).toBe(1767225600 * 1000);
-	});
-
-	it('caps percent at 100', () => {
-		const slot = parseCodeUsageSlot({ usedPercent: 150 });
-		expect(slot?.percent).toBe(100);
 	});
 });
 
@@ -171,11 +112,29 @@ describe('parseCodeLimitsSlot', () => {
 		});
 		expect(slot?.percent).toBeCloseTo(56);
 	});
+
+	it('retains an untouched nested 5h window derived from remaining', () => {
+		const resetTime = '2026-11-15T15:19:45.835938Z';
+		const slot = parseCodeLimitsSlot([
+			{
+				window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' },
+				detail: { limit: '100', remaining: '100', resetTime },
+			},
+		]);
+
+		expect(slot).toMatchObject({
+			label: '频率限制明细 (5hour)',
+			percent: 0,
+			used: 0,
+			limit: 100,
+		});
+	});
 });
 
 describe('Kimi Code usages response compatibility', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		clearKimiMembershipCacheForTest();
 	});
 
 	async function fetchSlots(response: Record<string, unknown>) {
@@ -194,7 +153,7 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots.map(slot => slot.percent)).toEqual([25, 50]);
+		expect(slots.map(slot => slot.percent)).toEqual([25]);
 		expect(slots.every(slot => slot.used === undefined && slot.limit === undefined)).toBe(true);
 	});
 
@@ -204,8 +163,8 @@ describe('Kimi Code usages response compatibility', () => {
 			limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 55 }],
 		});
 
-		expect(slots.map(slot => slot.label)).toEqual(['频率限制明细 (5hour)', '本周用量']);
-		expect(slots.map(slot => slot.percent)).toEqual([55, 40]);
+		expect(slots.map(slot => slot.label)).toEqual(['频率限制明细 (5hour)']);
+		expect(slots.map(slot => slot.percent)).toEqual([55]);
 	});
 
 	it('keeps legacy counters for a real mixed response without monthly pools', async () => {
@@ -218,8 +177,8 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots).toHaveLength(2);
-		expect(slots.map(slot => slot.percent)).toEqual([12.5, 36.75]);
+		expect(slots).toHaveLength(1);
+		expect(slots.map(slot => slot.percent)).toEqual([12.5]);
 		expect(slots.some(slot => slot.label.includes('本月'))).toBe(false);
 	});
 
@@ -248,16 +207,15 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots.map(slot => slot.label)).toEqual(['频率限制明细 (5hour)', '本周用量']);
+		expect(slots.map(slot => slot.label)).toEqual(['频率限制明细 (5hour)']);
 		expect(slots[0]?.percent).toBeCloseTo(56);
-		expect(slots[1]?.percent).toBe(38);
-		expect(slots.map(slot => slot.used)).toEqual([56, 38]);
-		expect(slots.map(slot => slot.limit)).toEqual([100, 100]);
+		expect(slots[0]?.percent).toBeCloseTo(56);
+		expect(slots.map(slot => slot.used)).toEqual([56]);
+		expect(slots.map(slot => slot.limit)).toEqual([100]);
 		expect(slots.map(slot => slot.resetsAt)).toEqual([
 			Date.parse(detailReset),
-			Date.parse(usageReset),
 		]);
-		expect(slots).toHaveLength(2);
+		expect(slots).toHaveLength(1);
 		expect(slots.some(slot => slot.label.includes('本月'))).toBe(false);
 	});
 
@@ -276,12 +234,11 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots.map(slot => slot.label)).toEqual(['频率限制明细 (5hour)', '本周用量']);
+		expect(slots.map(slot => slot.label)).toEqual(['频率限制明细 (5hour)']);
 		expect(slots[0]?.percent).toBeCloseTo(55.6);
-		expect(slots[1]?.percent).toBeCloseTo(37.97);
+
 		expect(slots.map(slot => slot.resetsAt)).toEqual([
 			Date.parse(reset5h),
-			Date.parse(reset7d),
 		]);
 		expect(slots.every(slot => slot.used === undefined && slot.limit === undefined)).toBe(true);
 	});
@@ -295,11 +252,11 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots.map(slot => slot.label)).toEqual(['频率限制明细 (5hour)', '本周用量']);
-		expect(slots.map(slot => slot.percent)).toEqual([12.5, 40]);
+		expect(slots.map(slot => slot.label)).toEqual(['频率限制明细 (5hour)']);
+		expect(slots.map(slot => slot.percent)).toEqual([12.5]);
 	});
 
-	it('uses the new 7d pool only when legacy usage is unavailable', async () => {
+	it('ignores the removed 7d pool even when legacy usage is unavailable', async () => {
 		const slots = await fetchSlots({
 			limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 55 }],
 			usages: {
@@ -311,29 +268,102 @@ describe('Kimi Code usages response compatibility', () => {
 
 		expect(slots.map(slot => slot.label)).toEqual([
 			'频率限制明细 (5hour)',
-			'本周用量',
-			'本月总额度用量',
+			'本月总使用量',
 		]);
-		expect(slots.map(slot => slot.percent)).toEqual([55, 25, 50]);
+		expect(slots.map(slot => slot.percent)).toEqual([55, 50]);
 	});
 
-	it('parses all four new ratio pools in stable slot order', async () => {
+	it('accepts ratio reset timestamp aliases', async () => {
+		const reset5h = '2026-12-23T13:00:00Z';
+		const reset7d = 1795305600; // seconds
+		const resetMonth = '2027-01-20T11:19:45Z';
 		const slots = await fetchSlots({
 			usages: {
-				limit_month_code: { used_ratio: 0.75 },
+				limit_5h: { used_ratio: 0.1, resetAt: reset5h },
+				limit_7d: { used_ratio: 0.2, resetTime: reset7d },
+				limit_month_total: { used_ratio: 0.3, reset_at: resetMonth },
+			},
+		});
+
+		expect(slots.map(slot => slot.resetsAt)).toEqual([
+			Date.parse(reset5h),
+			Date.parse(resetMonth),
+		]);
+	});
+
+	it('adds a weak conflict hint without changing legacy-count priority', async () => {
+		const reset5h = '2026-12-23T13:19:45Z';
+		const reset7d = '2026-12-28T11:19:45Z';
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.endsWith('/me')) return Promise.resolve({ user_level_name: 'Allegretto' });
+			return Promise.resolve({
+				usage: { limit: '100', used: '20', remaining: '80', resetTime: reset7d },
+				limits: [{ window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' }, detail: { limit: '100', used: '10', remaining: '90', resetTime: reset5h } }],
+				usages: {
+					limit_5h: { used_ratio: 0.8, reset_time: reset5h },
+					limit_7d: { used_ratio: 0.9, reset_time: reset7d },
+				},
+			});
+		});
+
+		const data = await kimiProvider.fetch('sk-kimi-conflict', undefined) as KimiServiceData;
+		expect(data.slots.map(slot => slot.percent)).toEqual([10]);
+		expect(data.quotaConflictHint).toBe('计数窗口与比例池在 5 小时 窗口差异较大；当前仍显示旧计数口径。');
+		expect(data.quotaConflictHint).not.toContain('本周');
+	});
+
+	it('detects a conflict from a flat legacy 5h window without duplicating the label', async () => {
+		const reset5h = '2026-12-23T13:19:45Z';
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.endsWith('/me')) return Promise.resolve({ user_level_name: 'Allegretto' });
+			return Promise.resolve({
+				limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', limit: 100, used: 10, resetTime: reset5h }],
+				usages: { limit_5h: { used_ratio: 0.8, reset_time: reset5h } },
+			});
+		});
+
+		const data = await kimiProvider.fetch('sk-kimi-flat-conflict', undefined) as KimiServiceData;
+		expect(data.slots.map(slot => slot.percent)).toEqual([10]);
+		expect(data.quotaConflictHint).toBe('计数窗口与比例池在 5 小时 窗口差异较大；当前仍显示旧计数口径。');
+	});
+
+	it('merges monthly total and code into one official-style quota with Kimi/Code breakdown', async () => {
+		const slots = await fetchSlots({
+			usages: {
+				limit_month_code: { used_ratio: 0.0387 },
 				limit_7d: { used_ratio: 0.25 },
-				limit_month_total: { used_ratio: 0.5 },
+				limit_month_total: { used_ratio: 0.039 },
 				limit_5h: { used_ratio: 0.125 },
 			},
 		});
 
 		expect(slots.map(slot => slot.label)).toEqual([
 			'频率限制明细 (5hour)',
-			'本周用量',
-			'本月总额度用量',
-			'本月 Coding 用量（含于总额）',
+			'本月总使用量',
 		]);
-		expect(slots.map(slot => slot.percent)).toEqual([12.5, 25, 50, 75]);
+		expect(slots.map(slot => slot.percent)).toEqual([12.5, 3.9]);
+		expect(slots[1]?.breakdown?.[0]?.percent).toBeCloseTo(0.03);
+		expect(slots[1]?.breakdown?.[1]?.percent).toBeCloseTo(3.87);
+		expect(slots.some(slot => slot.label.includes('Coding 用量'))).toBe(false);
+	});
+
+	it('hides the deprecated weekly slot when the response has monthly pools but no limit_7d', async () => {
+		const slots = await fetchSlots({
+			usage: { limit: '100', remaining: '100', resetTime: '2026-12-28T11:19:45.835938Z' },
+			limits: [{
+				window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' },
+				detail: { limit: '100', used: '11', remaining: '89', resetTime: '2026-12-23T13:19:45.835938Z' },
+			}],
+			usages: {
+				limit_5h: { used_ratio: 0.11, reset_time: '2026-12-23T13:19:44Z' },
+				limit_month_total: { used_ratio: 0.0579, reset_time: '2027-01-20T11:19:45Z' },
+				limit_month_code: { used_ratio: 0.0576, reset_time: '2027-01-20T11:19:45Z' },
+			},
+		});
+
+		expect(slots.map(slot => slot.label)).toEqual(['频率限制明细 (5hour)', '本月总使用量']);
+		expect(slots.map(slot => slot.percent)).toEqual([11, 5.79]);
+		expect(slots.some(slot => slot.label === '本周用量')).toBe(false);
 	});
 
 	it('omits monthly slots when the new response only has 5h and 7d pools', async () => {
@@ -344,8 +374,8 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots.map(slot => slot.percent)).toEqual([25, 50]);
-		expect(slots).toHaveLength(2);
+		expect(slots.map(slot => slot.percent)).toEqual([25]);
+		expect(slots).toHaveLength(1);
 	});
 
 	it('accepts numeric-string ratios without guessing their unit', async () => {
@@ -354,11 +384,15 @@ describe('Kimi Code usages response compatibility', () => {
 				limit_5h: { used_ratio: '0.125' },
 				limit_7d: { used_ratio: '0.25' },
 				limit_month_total: { used_ratio: '0.5' },
-				limit_month_code: { used_ratio: '0.75' },
+				limit_month_code: { used_ratio: '0.25' },
 			},
 		});
 
-		expect(slots.map(slot => slot.percent)).toEqual([12.5, 25, 50, 75]);
+		expect(slots.map(slot => slot.percent)).toEqual([12.5, 50]);
+		expect(slots[1]?.breakdown).toEqual([
+			{ label: 'Kimi', percent: 25 },
+			{ label: 'Code', percent: 25 },
+		]);
 	});
 
 	it.each([
@@ -366,30 +400,23 @@ describe('Kimi Code usages response compatibility', () => {
 		{ name: 'Infinity', value: Number.POSITIVE_INFINITY },
 		{ name: 'non-numeric string', value: 'not-a-number' },
 	])('skips $name ratio values instead of fabricating 0%', async ({ value }) => {
-		const slots = await fetchSlots({
+		await expect(fetchSlots({
 			usages: {
 				limit_5h: { used_ratio: value },
 				limit_7d: { used_ratio: 0.25 },
 			},
-		});
-
-		expect(slots).toHaveLength(1);
-		expect(slots[0]?.label).toBe('本周用量');
-		expect(slots[0]?.percent).toBe(25);
+		})).rejects.toThrow('Kimi Code 接口响应结构异常');
 	});
 
 	it('skips a malformed new fallback while retaining the other legacy window', async () => {
-		const slots = await fetchSlots({
+		await expect(fetchSlots({
 			usage: { usedPercent: 40 },
 			usages: {
 				limit_5h: { used_ratio: 'broken' },
 				limit_7d: { used_ratio: 0.875 },
 				limit_month_code: { used_ratio: '' },
 			},
-		});
-
-		expect(slots.map(slot => slot.label)).toEqual(['本周用量']);
-		expect(slots.map(slot => slot.percent)).toEqual([40]);
+		})).rejects.toThrow('Kimi Code 接口响应结构异常');
 	});
 
 	it('clamps negative and greater-than-one ratios to 0 and 100', async () => {
@@ -402,7 +429,11 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots.map(slot => slot.percent)).toEqual([0, 100, 0, 100]);
+		expect(slots.map(slot => slot.percent)).toEqual([0, 0]);
+		expect(slots[1]?.breakdown).toEqual([
+			{ label: 'Kimi', percent: 0 },
+			{ label: 'Code', percent: 0 },
+		]);
 	});
 
 	it('prefers both legacy primary slots over valid new ratio fallbacks', async () => {
@@ -415,7 +446,7 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots.map(slot => slot.percent)).toEqual([10, 20]);
+		expect(slots.map(slot => slot.percent)).toEqual([10]);
 	});
 
 	it('retains legacy values when corresponding new fallback values are malformed', async () => {
@@ -428,7 +459,7 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots.map(slot => slot.percent)).toEqual([15, 25]);
+		expect(slots.map(slot => slot.percent)).toEqual([15]);
 	});
 
 	it('reuses reset timestamp conversion for ISO reset_time values', async () => {
@@ -446,8 +477,6 @@ describe('Kimi Code usages response compatibility', () => {
 
 		expect(slots.map(slot => slot.resetsAt)).toEqual([
 			Date.parse(reset5h),
-			Date.parse(reset7d),
-			Date.parse(resetMonth),
 			Date.parse(resetMonth),
 		]);
 	});
@@ -460,8 +489,8 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots.map(slot => slot.percent)).toEqual([25, 50]);
-		expect(slots.map(slot => slot.resetsAt)).toEqual([undefined, undefined]);
+		expect(slots.map(slot => slot.percent)).toEqual([25]);
+		expect(slots.map(slot => slot.resetsAt)).toEqual([undefined]);
 	});
 
 	it('omits malformed monthly pools while retaining valid legacy windows', async () => {
@@ -474,7 +503,7 @@ describe('Kimi Code usages response compatibility', () => {
 			},
 		});
 
-		expect(slots).toHaveLength(2);
+		expect(slots).toHaveLength(1);
 		expect(slots.some(slot => slot.label.includes('本月'))).toBe(false);
 	});
 
@@ -496,10 +525,11 @@ describe('Kimi Code usages response compatibility', () => {
 describe('kimiProvider.fetch credential routing', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		clearKimiMembershipCacheForTest();
 	});
 
 	it('trims surrounding whitespace from the Code API key in authorization headers', async () => {
-		vi.mocked(getJson).mockResolvedValue({ usage: { usedPercent: 40 } });
+		vi.mocked(getJson).mockResolvedValue({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }] });
 
 		await kimiProvider.fetch(' \n\tsk-kimi-test \r\n', undefined);
 
@@ -533,17 +563,16 @@ describe('kimiProvider.fetch credential routing', () => {
 			undefined,
 			undefined,
 		);
-		// 仅两个槽位：5h 频限 + 本周用量，无月度权益槽
-		expect(data.slots).toHaveLength(2);
+		// 仅 5h 频限槽，周字段已取消
+		expect(data.slots).toHaveLength(1);
 		expect(data.slots[0]?.label).toBe('频率限制明细 (5hour)');
-		expect(data.slots[1]?.label).toBe('本周用量');
 	});
 
 	it('uses the normalized international origin for both usages and membership requests', async () => {
 		const logger = { log: vi.fn() };
 		vi.mocked(getJson).mockImplementation(url => {
 			if (url.endsWith('/me')) return Promise.resolve({ user_level_name: 'Allegretto' });
-			return Promise.resolve({ usage: { usedPercent: 40 } });
+			return Promise.resolve({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }] });
 		});
 
 		await kimiProvider.fetch('sk-kimi-test', `${KIMI_CODE_API_BASE_GLOBAL}/ignored/path?from=settings`, logger);
@@ -563,7 +592,7 @@ describe('kimiProvider.fetch credential routing', () => {
 		'https://api.kimi.ai:8443/path',
 		'https://example.com/api.kimi.ai',
 	])('falls back to the default origin for invalid endpoint %s', async (endpoint) => {
-		vi.mocked(getJson).mockResolvedValue({ usage: { usedPercent: 40 } });
+		vi.mocked(getJson).mockResolvedValue({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }] });
 
 		await kimiProvider.fetch('sk-kimi-test', endpoint);
 
@@ -576,7 +605,7 @@ describe('kimiProvider.fetch credential routing', () => {
 	it('maps a valid membership level while preserving official capitalization', async () => {
 		vi.mocked(getJson).mockImplementation(url => {
 			if (url.endsWith('/me')) return Promise.resolve({ user_level_name: 'Allegretto' });
-			return Promise.resolve({ usage: { usedPercent: 40 } });
+			return Promise.resolve({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }] });
 		});
 
 		const data = await kimiProvider.fetch('sk-kimi-test', undefined) as KimiServiceData;
@@ -585,10 +614,54 @@ describe('kimiProvider.fetch credential routing', () => {
 		expect(data.slots.map(slot => slot.percent)).toEqual([40]);
 	});
 
+	it('caches a successful membership response for ten minutes and reuses it per origin', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.endsWith('/me')) return Promise.resolve({ user_level_name: 'Allegretto' });
+			return Promise.resolve({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }] });
+		});
+
+		await kimiProvider.fetch('sk-kimi-cache', undefined);
+		await kimiProvider.fetch('sk-kimi-cache', undefined);
+
+		expect(vi.mocked(getJson).mock.calls.filter(call => call[0].endsWith('/me'))).toHaveLength(1);
+		expect(vi.mocked(getJson).mock.calls.filter(call => call[0].endsWith('/usages'))).toHaveLength(2);
+	});
+
+	it('clears a cached membership level on reset and fetches it again on the next refresh', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.endsWith('/me')) return Promise.resolve({ user_level_name: 'Allegretto' });
+			return Promise.resolve({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }] });
+		});
+
+		await kimiProvider.fetch('sk-kimi-clear', undefined);
+		clearKimiMembershipCache();
+		await kimiProvider.fetch('sk-kimi-clear', undefined);
+
+		expect(vi.mocked(getJson).mock.calls.filter(call => call[0].endsWith('/me'))).toHaveLength(2);
+	});
+
+	it('retries membership after an earlier failure instead of caching the error', async () => {
+		let membershipAttempts = 0;
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.endsWith('/me')) {
+				membershipAttempts += 1;
+				if (membershipAttempts === 1) return Promise.reject(new Error('membership unavailable'));
+				return Promise.resolve({ user_level_name: 'Allegretto' });
+			}
+			return Promise.resolve({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }] });
+		});
+
+		await kimiProvider.fetch('sk-kimi-retry', undefined);
+		const data = await kimiProvider.fetch('sk-kimi-retry', undefined) as KimiServiceData;
+
+		expect(data.level).toBe('Allegretto');
+		expect(membershipAttempts).toBe(2);
+	});
+
 	it('omits blank membership level names', async () => {
 		vi.mocked(getJson).mockImplementation(url => {
 			if (url.endsWith('/me')) return Promise.resolve({ user_level_name: '   ' });
-			return Promise.resolve({ usage: { usedPercent: 40 } });
+			return Promise.resolve({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }] });
 		});
 
 		const data = await kimiProvider.fetch('sk-kimi-test', undefined) as KimiServiceData;
@@ -604,7 +677,7 @@ describe('kimiProvider.fetch credential routing', () => {
 					responseBody: 'membership-personal-profile',
 				}));
 			}
-			return Promise.resolve({ usage: { usedPercent: 40, used: 400, limit: 1000 } });
+			return Promise.resolve({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', used: '400', limit: '1000' }] });
 		});
 
 		const data = await kimiProvider.fetch('sk-kimi-test', undefined, logger) as KimiServiceData;
@@ -631,7 +704,7 @@ describe('kimiProvider.fetch credential routing', () => {
 					responseBody,
 				}));
 			}
-			return Promise.resolve({ usage: { usedPercent: 40, used: 400, limit: 1000 } });
+			return Promise.resolve({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', used: '400', limit: '1000' }] });
 		});
 
 		const data = await kimiProvider.fetch(apiKey, undefined, logger) as KimiServiceData;
@@ -664,7 +737,7 @@ describe('kimiProvider.fetch credential routing', () => {
 			undefined,
 			undefined,
 		);
-		resolveUsages({ usage: { usedPercent: 40 } });
+		resolveUsages({ limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }] });
 		await expect(pending).resolves.toMatchObject({ level: 'Allegretto' });
 	});
 
@@ -731,5 +804,63 @@ describe('kimiProvider.fetch credential routing', () => {
 		await expect(kimiProvider.fetch('', undefined))
 			.rejects.toThrow('Kimi 网页登录凭证已不可用');
 		expect(getJson).not.toHaveBeenCalled();
+	});
+
+	it('parses the real snake_case booster_wallet without reading personal profile fields', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.endsWith('/me')) return Promise.resolve({ user_level_name: 'Allegretto' });
+			return Promise.resolve({
+				usage: { limit: '100', used: '10', remaining: '90', resetTime: '2026-12-28T11:19:45.835938Z' },
+				limits: [{ window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' }, detail: { limit: '100', used: '7', remaining: '93' } }],
+				usages: { limit_month_total: { used_ratio: 0.039 }, limit_month_code: { used_ratio: 0.0387 } },
+				booster_wallet: {
+					status: 'STATUS_DISABLED',
+					allowTopup: true,
+					balance: { type: 'BOOSTER' },
+					monthlyChargeLimit: { currency: 'CNY', priceInCents: '10000' },
+					monthlyUsed: { currency: 'CNY', priceInCents: '0' },
+					combinedMoneyLeft: { currency: 'CNY', priceInCents: '0' },
+					combinedMoneyTotal: { currency: 'CNY', priceInCents: '0' },
+				},
+			});
+		});
+
+		const data = await kimiProvider.fetch('sk-kimi-booster', undefined) as KimiServiceData;
+		expect(data.extraUsage).toStrictEqual({
+			remaining: 0,
+			total: 0,
+			currency: 'CNY',
+			enabled: false,
+			allowTopup: true,
+			monthlyLimit: 100,
+			monthlyUsed: 0,
+		});
+	});
+
+	it('prefers camelCase boosterWallet and fixed-point balance amounts when present', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.endsWith('/me')) return Promise.resolve({ user_level_name: 'Allegretto' });
+			return Promise.resolve({
+				limits: [{ duration: 300, timeUnit: 'TIME_UNIT_MINUTE', usedPercent: 40 }],
+				boosterWallet: {
+					status: 'STATUS_ENABLED',
+					allowTopup: false,
+					balance: { type: 'BOOSTER', amount: 200000000, amountLeft: 100000000 },
+					monthlyChargeLimit: { currency: 'USD', priceInCents: 5000 },
+					monthlyUsed: { currency: 'USD', priceInCents: 1250 },
+				},
+			});
+		});
+
+		const data = await kimiProvider.fetch('sk-kimi-booster-camel', undefined) as KimiServiceData;
+		expect(data.extraUsage).toStrictEqual({
+			remaining: 1,
+			total: 2,
+			currency: 'USD',
+			enabled: true,
+			allowTopup: false,
+			monthlyLimit: 50,
+			monthlyUsed: 12.5,
+		});
 	});
 });

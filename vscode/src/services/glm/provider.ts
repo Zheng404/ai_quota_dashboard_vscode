@@ -3,11 +3,11 @@ import { createHash } from 'crypto';
 import { workspace } from 'vscode';
 import { DetailProvider, ProviderLogger, QuotaProvider, safeErrorMessage } from '../types';
 import { QuotaSlot, UsagePoint } from '../../core/types';
-import { getJson, postJson } from '../../core/fetch';
+import { getJson } from '../../core/fetch';
 import type { HttpError } from '../../core/fetch';
 import { ServiceData } from '../../core/types';
 import { GLM_SLOT_LABELS } from './constants';
-import { GlmCreditsPackInfo, GlmCreditsPackOrderInfo, GlmResetCardInfo, GlmResetCardItemInfo, GlmServiceData, GlmSubscriptionInfo, ModelUsageData, ToolUsageData, TimeRange } from './types';
+import { GlmCreditsPackInfo, GlmCreditsPackOrderInfo, GlmMcpUsageDetail, GlmResetCardInfo, GlmResetCardItemInfo, GlmServiceData, GlmSubscriptionInfo, ModelUsageData, ToolUsageData, TimeRange } from './types';
 
 // ========== 原始数据接口定义 ==========
 
@@ -115,10 +115,8 @@ interface SubscriptionResponse {
 
 /** 重置卡 - 单项；available=false 表示已用或过期。 */
 interface ResetCardItem {
-	recordId?: number;
 	expireTime?: string;
 	available?: boolean;
-	grantType?: string;
 }
 
 /** 重置卡 - 根响应；customerId 可能超出 JS 安全整数，这里不读取。 */
@@ -171,30 +169,86 @@ interface CreditsPackOrdersResponse {
 	success: boolean;
 }
 
+/** 数值序列：真实接口常返回字符串数字或 null。 */
+type CreditNumericArray = (number | string | null)[];
+
+interface CreditMetricValue {
+	value?: unknown;
+	trend?: unknown;
+}
+
+interface CreditModelEntry {
+	modelName?: string;
+	modelCode?: string;
+	sortOrder?: number;
+	totalTokens?: unknown;
+	totalCredits?: unknown;
+	tokensUsage?: CreditNumericArray;
+	creditsUsage?: CreditNumericArray;
+	totalCreditsUsage?: CreditNumericArray;
+	totalTokensUsage?: CreditNumericArray;
+	inputCreditsUsage?: CreditNumericArray;
+	cachedInputCreditsUsage?: CreditNumericArray;
+	uncachedInputCreditsUsage?: CreditNumericArray;
+	outputCreditsUsage?: CreditNumericArray;
+	inputTokensUsage?: CreditNumericArray;
+	cachedInputTokensUsage?: CreditNumericArray;
+	uncachedInputTokensUsage?: CreditNumericArray;
+	outputTokensUsage?: CreditNumericArray;
+}
+
+interface CreditModelContainer {
+	xTime?: string[];
+	x_time?: string[];
+	periodTypes?: string[];
+	totalUsage?: { totalTokens?: unknown; totalCredits?: unknown; totalModelCallCount?: unknown };
+	modelDataList?: CreditModelEntry[];
+	modelSummaryList?: { modelName?: string; modelCode?: string; sortOrder?: number; totalTokens?: unknown; totalCredits?: unknown }[];
+}
+
+interface CreditMcpEntry {
+	toolCode?: string;
+	toolName?: string;
+	sortOrder?: number;
+	totalUsageCount?: unknown;
+	totalCredits?: unknown;
+	creditsUsage?: CreditNumericArray;
+	mcpCallCount?: CreditNumericArray;
+	usageCount?: CreditNumericArray;
+}
+
+interface CreditMcpContainer {
+	xTime?: string[];
+	x_time?: string[];
+	periodTypes?: string[];
+	creditsUsage?: CreditNumericArray;
+	mcpCallCount?: CreditNumericArray;
+	totalUsage?: { totalCredits?: unknown; totalMcpCalls?: unknown; totalMcpCallCount?: unknown };
+	mcpDataList?: CreditMcpEntry[];
+	mcpSummaryList?: { toolCode?: string; toolName?: string; sortOrder?: number; totalUsageCount?: unknown; totalCredits?: unknown }[];
+}
+
 /** 新 credit-usage 用量详情 - 宽容结构；字段缺失时回落旧 model/tool 接口。 */
 interface CreditUsageDetailResponse {
 	code: number;
 	msg: string;
 	data?: {
+		/** 兼容早期探测到的扁平结构；现行线上返回优先使用 modelUsage/mcpUsage 嵌套。 */
 		x_time?: string[];
-		tokensUsage?: (number | null)[];
-		creditsUsage?: (number | null)[];
-		modelCallCount?: (number | null)[];
-		mcpCallCount?: (number | null)[];
-		modelSummaryList?: { modelName?: string; totalTokens?: unknown; totalCredits?: unknown; sortOrder?: number }[];
-		toolSummaryList?: { toolCode?: string; toolName?: string; totalUsageCount?: unknown; totalCredits?: unknown; sortOrder?: number }[];
-		modelDataList?: { modelName?: string; sortOrder?: number; tokensUsage?: (number | null)[]; creditsUsage?: (number | null)[]; totalTokens?: unknown; totalCredits?: unknown }[];
-		toolDataList?: { toolCode?: string; toolName?: string; sortOrder?: number; usageCount?: (number | null)[]; mcpCallCount?: (number | null)[]; totalUsageCount?: unknown; totalCredits?: unknown }[];
-		totalUsage?: {
-			totalTokensUsage?: unknown;
-			totalCreditsUsage?: unknown;
-			totalModelCallCount?: unknown;
-			totalMcpCallCount?: unknown;
-			cacheHitRate?: unknown;
-			avgCredits?: unknown;
-		};
-		summary?: { cacheHitRate?: unknown; totalCredits?: unknown; avgCredits?: unknown };
+		tokensUsage?: CreditNumericArray;
+		creditsUsage?: CreditNumericArray;
+		modelCallCount?: CreditNumericArray;
+		mcpCallCount?: CreditNumericArray;
+		modelSummaryList?: CreditModelContainer['modelSummaryList'];
+		toolSummaryList?: CreditMcpContainer['mcpSummaryList'];
+		modelDataList?: CreditModelEntry[];
+		toolDataList?: CreditMcpEntry[];
+		totalUsage?: { totalTokensUsage?: unknown; totalCreditsUsage?: unknown; totalModelCallCount?: unknown; totalMcpCallCount?: unknown; cacheHitRate?: unknown; avgCredits?: unknown };
+		modelUsage?: CreditModelContainer;
+		mcpUsage?: CreditMcpContainer;
+		summary?: Record<string, CreditMetricValue | unknown>;
 		granularity?: string;
+		timezone?: string;
 	};
 	success: boolean;
 }
@@ -270,12 +324,19 @@ const QUOTA_PLAN_TYPE_TTL_MS = 24 * 60 * 60 * 1000;
 const CREDIT_USAGE_NEGATIVE_TTL_MS = 10 * 60 * 1000;
 const CREDIT_USAGE_DISABLED_TTL_MS = 24 * 60 * 60 * 1000;
 
-function authCacheKey(headers: Record<string, string>): string {
-	return createHash('sha256').update(headers.Authorization ?? '').digest('hex');
+function authCacheKey(headers: Record<string, string>, base = GLM_DEFAULT_ENDPOINT): string {
+	return createHash('sha256').update(`${base}\n${headers.Authorization ?? ''}`).digest('hex');
+}
+
+/** 重置数据/移除服务时清理 GLM 进程内探测缓存；不写磁盘、不涉及 Secret。 */
+export function clearGlmRuntimeCaches(): void {
+	quotaPlanTypeCache.clear();
+	creditUsageNegativeCache.clear();
+	creditUsageDisabledCache.clear();
 }
 
 /** 可选的新组织账号上下文；只有两个 ID 都填写时才附加，避免半套组织头导致空 data。 */
-export function buildGlmHeaders(apiKey: string): Record<string, string> {
+function buildGlmHeaders(apiKey: string): Record<string, string> {
 	const headers: Record<string, string> = { 'Authorization': `Bearer ${apiKey.trim()}` };
 	const config = workspace.getConfiguration('aiQuotaDashboard');
 	const organizationId = String(config.get<string>('glmOrganizationId', '') ?? '').trim();
@@ -287,8 +348,8 @@ export function buildGlmHeaders(apiKey: string): Record<string, string> {
 	return headers;
 }
 
-function isCreditUsageDisabled(headers: Record<string, string>): boolean {
-	const at = creditUsageDisabledCache.get(authCacheKey(headers));
+function isCreditUsageDisabled(headers: Record<string, string>, base: string): boolean {
+	const at = creditUsageDisabledCache.get(authCacheKey(headers, base));
 	return at !== undefined && Date.now() - at < CREDIT_USAGE_DISABLED_TTL_MS;
 }
 
@@ -368,7 +429,7 @@ function clampPercent(value: number | undefined | null): number {
 }
 
 /** percentage 缺失时，用 currentValue/usage 兜底；usage 是窗口上限，currentValue 是已用。 */
-function resolveLimitPercent(item: RawLimit): number {
+function resolveLimitPercent(item: RawLimit): number | undefined {
 	const explicit = toFiniteNumber(item.percentage);
 	if (explicit !== undefined) { return clampPercent(explicit); }
 	const usage = toFiniteNumber(item.usage);
@@ -376,7 +437,7 @@ function resolveLimitPercent(item: RawLimit): number {
 	if (usage !== undefined && usage > 0 && current !== undefined) {
 		return clampPercent((current / usage) * 100);
 	}
-	return 0;
+	return undefined;
 }
 
 function resolveLimitCounters(item: RawLimit, cls: GlmLimitClassification): Pick<QuotaSlot, 'used' | 'limit'> {
@@ -417,15 +478,31 @@ export function parseLimits(raw: RawQuotaData): { slots: QuotaSlot[]; level?: st
 		const cls = classifyGlmLimit(item);
 		// 未知 limit type 只跳过该条；上游新增窗口编码时，token/credit 未知 unit 仍以通用文案保留可见。
 		if (cls.kind === 'unknown') { continue; }
+		const percent = resolveLimitPercent(item);
+		// 使用率无法确定时跳过该槽，不能把缺失数据伪装成完全未使用的 0%。
+		if (percent === undefined) { continue; }
 		slots.push({
 			label: getGlmQuotaLabel(item, cls),
-			percent: resolveLimitPercent(item),
+			percent,
 			...resolveLimitCounters(item, cls),
 			unit: cls.kind === 'credits' ? 'credits' : cls.kind === 'time' ? 'calls' : 'tokens',
 			resetsAt: sanitizeTimestamp(item.nextResetTime),
 		});
 	}
 	return { slots, level: pickPlanLabel(raw) };
+}
+
+/** 提取 quota/limit 自带的 MCP 分项；旧 tool-usage 为空时用于卡片/状态栏补位。 */
+export function parseMcpUsageDetails(raw: RawQuotaData | undefined): GlmMcpUsageDetail[] | undefined {
+	const timeLimit = raw?.limits?.find(item => item && item.type === 'TIME_LIMIT');
+	const details = timeLimit?.usageDetails;
+	if (!Array.isArray(details) || details.length === 0) { return undefined; }
+	return details
+		.map(item => ({
+			toolCode: isNonEmptyString(item?.modelCode) ? item.modelCode.trim() : 'unknown',
+			usage: toFiniteNumber(item?.usage) ?? 0,
+		}))
+		.filter(item => item.usage > 0 || item.toolCode !== 'unknown');
 }
 
 /**
@@ -465,11 +542,9 @@ function nearestResetExpiry(items: ResetCardItem[] | undefined): string | undefi
 
 function availableResetItems(items: ResetCardItem[] | undefined): GlmResetCardItemInfo[] {
 	return (items ?? [])
-		.filter(item => item && item.available === true && typeof item.recordId === 'number' && Number.isFinite(item.recordId))
+		.filter(item => item && item.available === true)
 		.map(item => ({
-			recordId: item.recordId as number,
 			expireTime: isNonEmptyString(item.expireTime) ? item.expireTime.trim() : undefined,
-			grantType: isNonEmptyString(item.grantType) ? item.grantType.trim() : undefined,
 		}))
 		.sort((a, b) => String(a.expireTime ?? '').localeCompare(String(b.expireTime ?? '')));
 }
@@ -603,7 +678,7 @@ function firstFiniteNumber(...values: unknown[]): number | undefined {
 	return undefined;
 }
 
-function sumSeries(values: (number | null)[] | undefined): number | undefined {
+function sumSeries(values: CreditNumericArray | undefined): number | undefined {
 	if (!values || values.length === 0) { return undefined; }
 	let sum = 0;
 	let seen = false;
@@ -614,17 +689,85 @@ function sumSeries(values: (number | null)[] | undefined): number | undefined {
 	return seen ? sum : undefined;
 }
 
+function firstArray(...values: Array<CreditNumericArray | undefined>): CreditNumericArray | undefined {
+	return values.find(value => Array.isArray(value) && value.length > 0);
+}
+
+function sumArrays(length: number, ...values: Array<CreditNumericArray | undefined>): CreditNumericArray {
+	const out: CreditNumericArray = [];
+	for (let i = 0; i < length; i++) {
+		let sum = 0;
+		let seen = false;
+		for (const arr of values) {
+			const n = arr ? toFiniteNumber(arr[i]) : undefined;
+			if (n !== undefined) { sum += n; seen = true; }
+		}
+		out.push(seen ? sum : null);
+	}
+	return out;
+}
+
+function summaryMetric(summary: Record<string, CreditMetricValue | unknown> | undefined, key: string): number | undefined {
+	const item = summary?.[key];
+	if (item && typeof item === 'object' && !Array.isArray(item)) {
+		return toFiniteNumber((item as CreditMetricValue).value);
+	}
+	return toFiniteNumber(item);
+}
+
+function normalizeSeries(values: CreditNumericArray | undefined): (number | null)[] {
+	return (values ?? []).map(value => toFiniteNumber(value) ?? null);
+}
+
+function modelCreditSeries(entry: CreditModelEntry, xsLength: number): CreditNumericArray {
+	return firstArray(
+		entry.totalCreditsUsage,
+		entry.creditsUsage,
+		xsLength > 0 ? sumArrays(xsLength, entry.inputCreditsUsage, entry.outputCreditsUsage) : undefined,
+		entry.totalTokensUsage,
+		entry.tokensUsage,
+	) ?? [];
+}
+
 /** 新积分模型详情：有 credits 口径才接管，否则返回 undefined 走旧接口。 */
 function parseCreditModelUsage(raw: CreditUsageDetailResponse['data']): ModelUsageData | undefined {
 	if (!raw) { return undefined; }
-	const xs = raw.x_time ?? [];
-	const creditSeries = raw.creditsUsage ?? [];
-	const tokenSeries = raw.tokensUsage ?? [];
-	const series = creditSeries.length > 0 ? creditSeries : tokenSeries;
-	const totalCredits = firstFiniteNumber(raw.totalUsage?.totalCreditsUsage, raw.summary?.totalCredits, sumSeries(creditSeries));
-	const totalTokens = firstFiniteNumber(raw.totalUsage?.totalTokensUsage, totalCredits, sumSeries(tokenSeries));
-	const isCredits = creditSeries.length > 0 || totalCredits !== undefined || raw.summary?.totalCredits != null;
+	const container = raw.modelUsage;
+	const xs = container?.xTime ?? container?.x_time ?? raw.x_time ?? [];
+	const entries = container?.modelDataList ?? raw.modelDataList ?? [];
+	const summaryList = container?.modelSummaryList ?? raw.modelSummaryList ?? [];
+	const totalCredits = firstFiniteNumber(
+		summaryMetric(raw.summary, 'totalCredits'),
+		container?.totalUsage?.totalCredits,
+		raw.totalUsage?.totalCreditsUsage,
+		sumSeries(raw.creditsUsage),
+	);
+	const totalTokens = firstFiniteNumber(
+		container?.totalUsage?.totalTokens,
+		raw.totalUsage?.totalTokensUsage,
+		totalCredits,
+		sumSeries(raw.tokensUsage),
+	);
+	const isCredits = container !== undefined
+		|| (raw.creditsUsage?.length ?? 0) > 0
+		|| totalCredits !== undefined
+		|| summaryMetric(raw.summary, 'totalCredits') !== undefined;
 	if (!isCredits) { return undefined; }
+
+	const seriesList = entries.map(entry => modelCreditSeries(entry, xs.length));
+	const aggregate: CreditNumericArray = xs.map((_, index) => {
+		let sum = 0;
+		let seen = false;
+		for (const series of seriesList) {
+			const n = toFiniteNumber(series[index]);
+			if (n !== undefined) { sum += n; seen = true; }
+		}
+		if (!seen) {
+			const legacy = toFiniteNumber(raw.creditsUsage?.[index]);
+			if (legacy !== undefined) { return legacy; }
+		}
+		return seen ? sum : null;
+	});
 
 	const history: UsagePoint[] = [];
 	for (let i = 0; i < xs.length; i++) {
@@ -632,8 +775,8 @@ function parseCreditModelUsage(raw: CreditUsageDetailResponse['data']): ModelUsa
 		if (at === undefined) { continue; }
 		history.push({
 			at,
-			tokens: series[i] ?? undefined,
-			calls: raw.modelCallCount?.[i] ?? undefined,
+			tokens: toFiniteNumber(aggregate[i]) ?? undefined,
+			calls: toFiniteNumber(raw.modelCallCount?.[i]) ?? undefined,
 		});
 	}
 
@@ -642,20 +785,20 @@ function parseCreditModelUsage(raw: CreditUsageDetailResponse['data']): ModelUsa
 		unit: 'credits',
 		totalTokens: totalValue,
 		totalCredits: totalValue,
-		cacheHitRate: firstFiniteNumber(raw.totalUsage?.cacheHitRate, raw.summary?.cacheHitRate),
-		avgCredits: firstFiniteNumber(raw.totalUsage?.avgCredits, raw.summary?.avgCredits),
-		totalCalls: firstFiniteNumber(raw.totalUsage?.totalModelCallCount) ?? 0,
-		modelSummary: (raw.modelSummaryList ?? []).map(m => {
+		cacheHitRate: summaryMetric(raw.summary, 'cacheHitRate') ?? toFiniteNumber(raw.totalUsage?.cacheHitRate),
+		avgCredits: summaryMetric(raw.summary, 'averageDailyCredits') ?? summaryMetric(raw.summary, 'avgCredits') ?? toFiniteNumber(raw.totalUsage?.avgCredits),
+		totalCalls: firstFiniteNumber(container?.totalUsage?.totalModelCallCount, raw.totalUsage?.totalModelCallCount) ?? 0,
+		modelSummary: summaryList.map(m => {
 			const value = firstFiniteNumber(m.totalCredits, m.totalTokens) ?? 0;
-			return { modelName: String(m.modelName ?? '未知模型'), totalTokens: value, sortOrder: toFiniteNumber(m.sortOrder) ?? 0 };
+			return { modelName: String(m.modelName ?? m.modelCode ?? '未知模型'), totalTokens: value, sortOrder: toFiniteNumber(m.sortOrder) ?? 0 };
 		}),
 		history,
-		modelSeries: (raw.modelDataList ?? []).map(m => {
-			const arr = m.creditsUsage?.length ? m.creditsUsage : m.tokensUsage ?? [];
+		modelSeries: entries.map((entry, index) => {
+			const arr = seriesList[index];
 			return {
-				modelName: String(m.modelName ?? '未知模型'),
-				tokensUsage: arr,
-				totalTokens: firstFiniteNumber(m.totalCredits, m.totalTokens, sumSeries(arr)) ?? 0,
+				modelName: String(entry.modelName ?? entry.modelCode ?? '未知模型'),
+				tokensUsage: normalizeSeries(arr),
+				totalTokens: firstFiniteNumber(entry.totalCredits, entry.totalTokens, sumSeries(arr)) ?? 0,
 			};
 		}),
 		xTime: xs,
@@ -666,22 +809,39 @@ function parseCreditModelUsage(raw: CreditUsageDetailResponse['data']): ModelUsa
 function parseCreditToolUsage(raw: CreditUsageDetailResponse['data']): ToolUsageData | undefined {
 	if (!raw) { return undefined; }
 	const data = raw;
-	const xs = data.x_time ?? [];
-	const creditSeries = data.creditsUsage ?? [];
-	const totalCredits = firstFiniteNumber(data.totalUsage?.totalCreditsUsage, data.summary?.totalCredits, sumSeries(creditSeries));
-	const isCredits = creditSeries.length > 0 || totalCredits !== undefined || data.summary?.totalCredits != null;
+	const container = data.mcpUsage;
+	const xs = container?.xTime ?? container?.x_time ?? data.x_time ?? [];
+	const entries = container?.mcpDataList ?? data.toolDataList ?? [];
+	const summaryList = container?.mcpSummaryList ?? data.toolSummaryList ?? [];
+	const aggregateCreditSeries = firstArray(container?.creditsUsage, data.creditsUsage) ?? [];
+	const totalCredits = firstFiniteNumber(
+		summaryMetric(data.summary, 'totalCredits'),
+		container?.totalUsage?.totalCredits,
+		data.totalUsage?.totalCreditsUsage,
+		sumSeries(aggregateCreditSeries),
+		entries.reduce<number | undefined>((acc, tool) => acc ?? toFiniteNumber(tool.totalCredits), undefined),
+	);
+	const isCredits = container !== undefined
+		|| aggregateCreditSeries.length > 0
+		|| totalCredits !== undefined
+		|| summaryMetric(data.summary, 'totalCredits') !== undefined;
 	if (!isCredits) { return undefined; }
 
+	function toolSeriesOf(tool: CreditMcpEntry): CreditNumericArray {
+		return firstArray(tool.creditsUsage, tool.mcpCallCount, tool.usageCount) ?? [];
+	}
+
 	function callAt(index: number): number {
-		const direct = toFiniteNumber(data.mcpCallCount?.[index]);
+		const direct = toFiniteNumber(container?.mcpCallCount?.[index] ?? data.mcpCallCount?.[index]);
 		if (direct !== undefined) { return direct; }
 		let sum = 0;
-		for (const tool of data.toolDataList ?? []) {
-			const arr = tool.mcpCallCount?.length ? tool.mcpCallCount : tool.usageCount ?? [];
+		let seen = false;
+		for (const tool of entries) {
+			const arr = firstArray(tool.mcpCallCount, tool.usageCount) ?? [];
 			const n = toFiniteNumber(arr[index]);
-			if (n !== undefined) { sum += n; }
+			if (n !== undefined) { sum += n; seen = true; }
 		}
-		return sum;
+		return seen ? sum : 0;
 	}
 
 	const history: UsagePoint[] = [];
@@ -691,21 +851,21 @@ function parseCreditToolUsage(raw: CreditUsageDetailResponse['data']): ToolUsage
 		history.push({ at, calls: callAt(i) });
 	}
 
-	// MCP credit 接口的 creditsUsage 是聚合积分序列；不要把它误映射成 mcpCallCount 次数序列。
-	const toolSeries: ToolUsageData['toolSeries'] = creditSeries.length > 0
+	// MCP credit 接口的聚合 creditsUsage 是积分序列；不要把它误映射成 mcpCallCount 次数序列。
+	const toolSeries: ToolUsageData['toolSeries'] = aggregateCreditSeries.length > 0
 		? [{
 			toolCode: 'credits',
 			toolName: '工具积分消耗',
-			usageCount: creditSeries,
-			totalUsageCount: totalCredits ?? sumSeries(creditSeries) ?? 0,
+			usageCount: normalizeSeries(aggregateCreditSeries),
+			totalUsageCount: totalCredits ?? sumSeries(aggregateCreditSeries) ?? 0,
 		}]
-		: (data.toolDataList ?? []).map(t => {
-			const arr = t.mcpCallCount?.length ? t.mcpCallCount : t.usageCount ?? [];
+		: entries.map(tool => {
+			const arr = toolSeriesOf(tool);
 			return {
-				toolCode: String(t.toolCode ?? 'unknown'),
-				toolName: String(t.toolName ?? t.toolCode ?? '未知工具'),
-				usageCount: arr,
-				totalUsageCount: firstFiniteNumber(t.totalCredits, t.totalUsageCount, sumSeries(arr)) ?? 0,
+				toolCode: String(tool.toolCode ?? 'unknown'),
+				toolName: String(tool.toolName ?? tool.toolCode ?? '未知工具'),
+				usageCount: normalizeSeries(arr),
+				totalUsageCount: firstFiniteNumber(tool.totalCredits, tool.totalUsageCount, sumSeries(arr)) ?? 0,
 			};
 		});
 
@@ -715,11 +875,11 @@ function parseCreditToolUsage(raw: CreditUsageDetailResponse['data']): ToolUsage
 		totalNetworkSearch: 0,
 		totalWebRead: 0,
 		totalZread: 0,
-		toolSummary: (data.toolSummaryList ?? []).map(t => ({
-			toolCode: String(t.toolCode ?? 'unknown'),
-			toolName: String(t.toolName ?? t.toolCode ?? '未知工具'),
-			totalUsageCount: firstFiniteNumber(t.totalCredits, t.totalUsageCount) ?? 0,
-			sortOrder: toFiniteNumber(t.sortOrder) ?? 0,
+		toolSummary: summaryList.map(tool => ({
+			toolCode: String(tool.toolCode ?? 'unknown'),
+			toolName: String(tool.toolName ?? tool.toolCode ?? '未知工具'),
+			totalUsageCount: firstFiniteNumber(tool.totalCredits, tool.totalUsageCount) ?? 0,
+			sortOrder: toFiniteNumber(tool.sortOrder) ?? 0,
 		})),
 		history,
 		toolSeries,
@@ -786,47 +946,6 @@ export async function fetchGlmResetCards(
 		logger?.log(`[glm] fetch reset cards failed: ${safeErrorMessage(err)}`);
 		return undefined;
 	}
-}
-
-export interface GlmUseResetCardPayload {
-	resetType: 'FIVE_HOUR' | 'WEEK';
-	recordId: number;
-	grantType?: string;
-}
-
-interface UseResetCardResponse {
-	code: number;
-	msg: string;
-	success: boolean;
-	data?: unknown;
-}
-
-/** 手动使用一张 GLM 重置卡；仅由显式确认后的命令调用，绝不自动触发。 */
-export async function useGlmResetCard(
-	base: string,
-	headers: Record<string, string>,
-	payload: GlmUseResetCardPayload,
-	logger?: ProviderLogger,
-): Promise<string> {
-	const body = {
-		targetType: 'PERSONAL',
-		resetType: payload.resetType,
-		recordId: payload.recordId,
-		grantType: payload.grantType ?? 'DIRECT',
-		requestId: '',
-	};
-	const raw = await postJson<UseResetCardResponse>(
-		`${base}/api/biz/customer-package-reset/use`,
-		{ ...headers, 'Content-Type': 'application/json' },
-		JSON.stringify(body),
-		15000,
-		0,
-		logger,
-	);
-	if (raw.code !== 200 || !raw.success) {
-		throw new Error(raw.msg || '重置卡使用失败');
-	}
-	return raw.msg || '重置卡已使用';
 }
 
 /** 拉取加油包余额；失败仅降级，不影响配额卡。 */
@@ -901,7 +1020,7 @@ async function fetchGlmCreditUsageDetails(
 	days: number,
 	logger?: ProviderLogger,
 ): Promise<{ modelUsage?: ModelUsageData; toolUsage?: ToolUsageData }> {
-	const cacheKey = authCacheKey(headers);
+	const cacheKey = authCacheKey(headers, base);
 	const negativeAt = creditUsageNegativeCache.get(cacheKey);
 	if (negativeAt !== undefined && Date.now() - negativeAt < CREDIT_USAGE_NEGATIVE_TTL_MS) {
 		return {};
@@ -934,7 +1053,7 @@ async function fetchGlmUsageBundle(
 	days: number,
 	logger?: ProviderLogger,
 ): Promise<{ modelUsage?: ModelUsageData; toolUsage?: ToolUsageData }> {
-	const credit = isCreditUsageDisabled(headers)
+	const credit = isCreditUsageDisabled(headers, base)
 		? {}
 		: await fetchGlmCreditUsageDetails(base, headers, days, logger);
 	if (credit.modelUsage && credit.toolUsage) {
@@ -982,7 +1101,7 @@ export const glmProvider: QuotaProvider = {
 		// 先拿核心配额；新组织/个人账号在默认路径无 limits 时自动回退 type=1，不改变既有个人路径。
 		// type=1 命中后进程内记忆，避免同一 Key 每次刷新都打两次 quota。
 		let quotaRaw: QuotaLimitResponse;
-		const quotaCacheKey = authCacheKey(headers);
+		const quotaCacheKey = authCacheKey(headers, base);
 		const cachedPlanType = quotaPlanTypeCache.get(quotaCacheKey);
 		const hasFreshPlanTypeCache = cachedPlanType !== undefined && Date.now() - cachedPlanType.at < QUOTA_PLAN_TYPE_TTL_MS;
 		if (hasFreshPlanTypeCache && cachedPlanType) {
@@ -1007,7 +1126,12 @@ export const glmProvider: QuotaProvider = {
 		}
 
 		const hasLimits = hasGlmQuotaLimits(quotaRaw);
-		const noPlanLike = quotaRaw.code === 500 || /coding\s*plan/i.test(quotaRaw.msg ?? '');
+		const parsedQuota = parseLimits(quotaRaw.data ?? { limits: [] });
+		if (hasLimits && parsedQuota.slots.length === 0) {
+			throw new Error('GLM 配额接口未返回可解析的使用率或用量数据，请稍后重试');
+		}
+		// 只有明确的“无套餐”业务消息才进入空态；普通 500 必须保留为刷新错误。
+		const noPlanLike = /不存在\s*coding\s*plan/i.test(quotaRaw.msg ?? '');
 		const emptyReason = !hasLimits
 			? noPlanLike
 				? '未检测到 Coding Plan 额度，请确认使用的是个人/团队编程套餐 Key，而不是标准 API Key'
@@ -1020,8 +1144,7 @@ export const glmProvider: QuotaProvider = {
 			throw new Error(normalizeGlmQuotaError(quotaRaw));
 		}
 
-		const parsedQuota = parseLimits(quotaRaw.data ?? { limits: [] });
-		const usageCacheKey = authCacheKey(headers);
+		const usageCacheKey = quotaCacheKey;
 		if (parsedQuota.slots.some(slot => slot.unit === 'credits')) {
 			creditUsageNegativeCache.delete(usageCacheKey);
 		} else if (parsedQuota.slots.some(slot => slot.unit === 'tokens')) {
@@ -1062,11 +1185,14 @@ export const glmProvider: QuotaProvider = {
 			kind: 'glm',
 			slots,
 			updatedAt: Date.now(),
+			// 峰谷积分口径只对中国站积分套餐展示；Token/Global 不做未经确认的推断。
+			peakHintEligible: base === GLM_DEFAULT_ENDPOINT && slots.some(slot => slot.unit === 'credits'),
 			level,
 			nextRenewTime,
 			subscription,
 			extras,
 			emptyReason,
+			mcpUsageDetails: parseMcpUsageDetails(quotaRaw.data),
 			modelUsageByRange: {},
 			toolUsageByRange: {},
 		};

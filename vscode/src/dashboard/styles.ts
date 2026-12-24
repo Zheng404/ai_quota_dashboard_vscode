@@ -104,6 +104,11 @@ export function getStyles(): string {
 	.progress-fill.success { background: var(--vscode-charts-green); }
 	.progress-fill.warning { background: var(--vscode-charts-yellow); }
 	.progress-fill.danger { background: var(--vscode-charts-red); }
+	.progress-stack { display: flex; width: 100%; height: 100%; overflow: hidden; border-radius: inherit; }
+	.progress-segment { height: 100%; min-width: 0; }
+	.progress-segment.segment-code { background: var(--vscode-charts-blue); }
+	.progress-segment.segment-kimi { background: var(--vscode-editor-inactiveSelectionBackground, var(--aqd-border)); }
+	.progress-segment.segment-other { background: var(--vscode-charts-blue); }
 	.quota-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 5px; color: var(--aqd-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
 	.quota-note { margin-top: 5px; color: var(--aqd-muted); font-size: 10px; }
 	.inline-empty { padding: 18px 0; color: var(--aqd-muted); font-size: 11px; text-align: center; }
@@ -227,6 +232,9 @@ export function getStyles(): string {
 	}
 	@media (forced-colors: active) {
 		.progress-fill { background: Highlight; }
+		.progress-segment.segment-code { background: Highlight; }
+		.progress-segment.segment-kimi { background: Mark; }
+		.progress-segment.segment-other { background: Highlight; }
 		.service-card-error, .inline-confirm { border-left-color: Mark; }
 	}
 	`;

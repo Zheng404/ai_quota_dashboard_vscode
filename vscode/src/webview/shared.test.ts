@@ -37,6 +37,20 @@ describe('fmtNum', () => {
 	});
 });
 
+describe('空态与未配置文案精简', () => {
+	it('不显示服务添加说明和本机存储说明', () => {
+		expect(shared.renderNoConfig()).not.toContain('添加 GLM 或 Kimi 服务后');
+		expect(shared.renderNoKeyCard({
+			id: 'glm-1',
+			name: 'GLM',
+			kind: 'glm',
+			slots: [],
+			updatedAt: 0,
+			noKey: true,
+		})).not.toContain('仅保存在本机');
+	});
+});
+
 describe('renderService 未知类型防御', () => {
 	it('使用既有错误卡并转义服务标识、名称和类型', () => {
 		const html = shared.renderService({

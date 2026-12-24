@@ -64,7 +64,7 @@ export type ExtToWebviewMessage = UpdateDataMessage | SwitchToSettingsMessage | 
 
 // ==================== Webview → Extension ====================
 
-/** 出站消息（command 白名单见 webviewView.ts 消息路由；helpCommand 为动态命令名） */
+/** 出站消息（command 白名单见 webviewView.ts 消息路由） */
 export interface WebviewOutMessage {
 	command: string;
 	data?: unknown;
@@ -82,12 +82,11 @@ export interface ServiceSettingsMeta {
 	kind: string;
 	displayName: string;
 	keyPlaceholder: string;
-	keyHint: string;
-	showHelpButton: boolean;
-	helpCommand: string;
 	/** 是否开放自定义 API origin；未开放时保存不得清除已有 endpoint。 */
 	endpointEditable?: boolean;
 	endpointPlaceholder?: string;
+	/** endpoint 下拉选项；存在时使用 select，未知旧值会以自定义选项保留。 */
+	endpointOptions?: { label: string; value: string }[];
 }
 
 

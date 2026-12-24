@@ -118,7 +118,7 @@ interface ServiceHeaderOptions {
 }
 
 function getServiceLabel(kind: string): string {
-	if (kind === 'glm') return 'GLM Coding Plan (CN)';
+	if (kind === 'glm') return 'GLM Coding Plan';
 	if (kind === 'kimi') return 'Kimi Membership';
 	return kind;
 }
@@ -148,7 +148,6 @@ export function renderNoConfig(): string {
 	return '<div class="empty-state">' +
 		'<div class="empty-icon">' + renderIcon('gauge') + '</div>' +
 		'<h2 class="empty-title">还没有服务</h2>' +
-		'<p class="empty-hint">添加 GLM 或 Kimi 服务后，即可在这里查看配额与重置时间。</p>' +
 		'<button type="button" class="btn btn-primary" data-switch-tab="services">' + renderIcon('plus') + '添加服务</button>' +
 		'</div>';
 }
@@ -162,7 +161,7 @@ export function renderNoKeyCard(data: WebviewServiceData): string {
 			showUpdatedAt: false,
 			showRefresh: false,
 		}) +
-		'<div class="service-empty-body">' + renderIcon('key-round') + '<div><h3 class="service-empty-title">尚未配置 API Key</h3><p class="service-empty-copy">添加密钥后即可查询配额；密钥仅保存在本机。</p>' +
+		'<div class="service-empty-body">' + renderIcon('key-round') + '<div><h3 class="service-empty-title">尚未配置 API Key</h3>' +
 		'<button type="button" class="btn btn-sm btn-primary" data-switch-tab="services" data-focus-service-id="' + id + '">' + renderIcon('settings-2') + '去配置</button></div></div>' +
 		'</article>';
 }
@@ -202,7 +201,8 @@ function normalizePercent(percent: number): number {
 }
 
 function formatPercent(percent: number): string {
-	return Number.isInteger(percent) ? String(percent) : percent.toFixed(1);
+	if (Number.isInteger(percent)) return String(percent);
+	return percent.toFixed(2).replace(/0$/, '');
 }
 
 function slotUnitLabel(unit?: QuotaSlot['unit']): string {
@@ -226,14 +226,32 @@ function renderQuotaCard(slot: QuotaSlot, serviceId: string, index: number): str
 	if (slot.used != null && slot.limit != null) {
 		details.push('<span>已用 ' + fmtNum(slot.used) + ' / 限额 ' + fmtNum(slot.limit) + ' ' + slotUnitLabel(slot.unit) + '</span>');
 	}
+	if (slot.breakdown && slot.breakdown.length > 0) {
+		details.push('<span>' + slot.breakdown.map(item =>
+			escapeHtml(item.label) + ' ' + formatPercent(normalizePercent(item.percent)) + '%',
+		).join(' · ') + '</span>');
+	}
 	if (slot.resetsAt) {
 		const resetDate = new Date(slot.resetsAt);
 		if (isValidDate(resetDate)) details.push('<span>重置于 ' + fmtDateTime(resetDate) + '</span>');
 	}
 	const note = includedInTotal ? '<div class="quota-note">含于本月总额，不重复累计</div>' : '';
+	const breakdown = (slot.breakdown ?? []).filter(item => normalizePercent(item.percent) > 0);
+	const ariaValueText = breakdown.length > 0
+		? `已使用 ${percentText}%（${breakdown.map(item => `${escapeHtml(item.label)} ${formatPercent(normalizePercent(item.percent))}%`).join(' / ')}）`
+		: `已使用 ${percentText}%`;
+	const stackHtml = breakdown.length > 0
+		? '<div class="progress-stack">' + [...breakdown]
+			.sort((a, b) => (a.label === 'Code' ? -1 : b.label === 'Code' ? 1 : 0))
+			.map(item => {
+				const width = formatPercent(normalizePercent(item.percent));
+				const slug = item.label.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+				return '<div class="progress-segment segment-' + escapeHtml(slug) + '" style="width:' + width + '%" aria-hidden="true"></div>';
+			}).join('') + '</div>'
+		: '<div class="progress-fill ' + level + '" style="width:' + percentText + '%" aria-hidden="true"></div>';
 	return '<div class="quota-item">' +
 		'<div class="quota-header"><span class="quota-label" id="' + id + '-label">' + escapeHtml(label) + '</span><span class="quota-percent ' + level + '">' + percentText + '%<span class="quota-used">已用</span></span></div>' +
-		'<div class="progress-track" role="progressbar" aria-labelledby="' + id + '-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + percentText + '" aria-valuetext="已使用 ' + percentText + '%"><div class="progress-fill ' + level + '" style="width:' + percentText + '%" aria-hidden="true"></div></div>' +
+		'<div class="progress-track" role="progressbar" aria-labelledby="' + id + '-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + percentText + '" aria-valuetext="' + ariaValueText + '">' + stackHtml + '</div>' +
 		(details.length ? '<div class="quota-meta">' + details.join('') + '</div>' : '') +
 		note +
 		'</div>';

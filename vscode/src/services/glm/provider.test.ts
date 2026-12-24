@@ -16,7 +16,7 @@ import {
 } from './provider';
 import { getJson } from '../../core/fetch';
 import { settingsStore } from '../../test/mocks/vscode';
-import { GlmServiceData } from './types';
+import { GlmServiceData, ModelUsageData, ToolUsageData } from './types';
 
 // mock HTTP 客户端，验证四个独立请求的编排（不发真实请求）
 vi.mock('../../core/fetch', () => ({
@@ -144,7 +144,7 @@ describe('parseLimits', () => {
 		});
 	});
 
-	it('clamps excessive, negative and non-finite percentages', () => {
+	it('clamps finite percentages and skips non-finite values without counters', () => {
 		const result = parseLimits({
 			limits: [
 				{ type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 150, nextResetTime: 1789701300000 },
@@ -154,7 +154,7 @@ describe('parseLimits', () => {
 			],
 		});
 
-		expect(result.slots.map(slot => slot.percent)).toStrictEqual([100, 0, 0, 0]);
+		expect(result.slots.map(slot => slot.percent)).toStrictEqual([100, 0]);
 	});
 	it('parses current credit limits with absolute counters and planName fallback', () => {
 		const result = parseLimits({
@@ -221,6 +221,17 @@ describe('parseLimits', () => {
 		expect(result.slots.map(slot => slot.percent)).toStrictEqual([25, 100]);
 		expect(result.slots[0]).toMatchObject({ used: 1, limit: 4 });
 		expect(result.slots[1]).toMatchObject({ used: 700, limit: 600 });
+	});
+
+	it('skips slots whose percentage cannot be determined instead of fabricating zero', () => {
+		const missing = { type: 'CREDIT_LIMIT', unit: 3, number: 5, nextResetTime: 1758000000000 };
+		const result = parseLimits({
+			limits: [missing, { type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 12, nextResetTime: 1758000000000 }],
+		});
+
+		expect(result.slots).toHaveLength(1);
+		expect(result.slots[0]).toMatchObject({ label: '每5小时额度', percent: 12 });
+		expect(parseLimits({ limits: [missing] }).slots).toStrictEqual([]);
 	});
 
 	it('skips unknown limit types without discarding recognized credit windows', () => {
@@ -346,23 +357,23 @@ describe('parseResetCards', () => {
 			data: {
 				lastFiveHourResetTime: '2026-09-11 06:02:16',
 				fiveHourResets: [
-					{ recordId: 1, expireTime: '2026-10-18 23:59:59', available: false },
-					{ recordId: 2, expireTime: '2026-11-07 23:59:59', available: true },
-					{ recordId: 3, expireTime: '2026-11-08 23:59:59', available: true },
+					{ expireTime: '2026-10-18 23:59:59', available: false },
+					{ expireTime: '2026-11-07 23:59:59', available: true },
+					{ expireTime: '2026-11-08 23:59:59', available: true },
 				],
 				weekResets: [
-					{ recordId: 4, expireTime: '2026-11-07 23:59:59', available: true },
+					{ expireTime: '2026-11-07 23:59:59', available: true },
 				],
 			},
 		})).toStrictEqual({
 			fiveHourAvailable: 2,
 			weekAvailable: 1,
 			fiveHourCards: [
-				{ recordId: 2, expireTime: '2026-11-07 23:59:59', grantType: undefined },
-				{ recordId: 3, expireTime: '2026-11-08 23:59:59', grantType: undefined },
+				{ expireTime: '2026-11-07 23:59:59' },
+				{ expireTime: '2026-11-08 23:59:59' },
 			],
 			weekCards: [
-				{ recordId: 4, expireTime: '2026-11-07 23:59:59', grantType: undefined },
+				{ expireTime: '2026-11-07 23:59:59' },
 			],
 			fiveHourNearestExpiry: '2026-11-07 23:59:59',
 			weekNearestExpiry: '2026-11-07 23:59:59',
@@ -516,6 +527,25 @@ describe('glmProvider.fetch', () => {
 			.rejects.toThrow('GLM 配额业务错误');
 	});
 
+	it('preserves generic business 500 errors instead of misclassifying them as no plan', async () => {
+		vi.mocked(getJson).mockResolvedValue({ code: 500, msg: 'GLM 服务端暂时不可用', success: false });
+
+		await expect(glmProvider.fetch('glm-secret-key', undefined))
+			.rejects.toThrow('GLM 服务端暂时不可用');
+	});
+
+	it('rejects a quota response when every recognized slot lacks usable metrics', async () => {
+		vi.mocked(getJson).mockResolvedValue({
+			code: 200,
+			msg: 'ok',
+			success: true,
+			data: { limits: [{ type: 'CREDIT_LIMIT', unit: 3, number: 5 }] },
+		});
+
+		await expect(glmProvider.fetch('glm-secret-key', undefined))
+			.rejects.toThrow('未返回可解析的使用率或用量数据');
+	});
+
 	it('returns an actionable emptyReason for no Coding Plan instead of a hard error', async () => {
 		vi.mocked(getJson).mockImplementation(url => {
 			if (url.includes('/quota/limit')) {
@@ -594,6 +624,26 @@ describe('glmProvider.fetch', () => {
 		const pathnames = vi.mocked(getJson).mock.calls.map(call => new URL(call[0]).pathname);
 		expect(pathnames).not.toContain('/api/monitor/credit-usage/usage-detail');
 		expect(result.modelUsage?.unit).toBeUndefined();
+		expect(result.peakHintEligible).toBe(false);
+	});
+
+	it('enables the peak hint only for CN credit plans', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.includes('/quota/limit')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: { limits: [{ type: 'CREDIT_LIMIT', unit: 3, number: 5, percentage: 10 }] },
+				});
+			}
+			return Promise.reject(new Error('optional endpoint unavailable'));
+		});
+
+		const cn = await glmProvider.fetch('shared-peak-key', 'https://open.bigmodel.cn') as GlmServiceData;
+		const global = await glmProvider.fetch('shared-peak-key', 'https://api.z.ai') as GlmServiceData;
+		expect(cn.peakHintEligible).toBe(true);
+		expect(global.peakHintEligible).toBe(false);
 	});
 
 	it('retries quota with type=1 when the default personal path returns no limits', async () => {
@@ -657,7 +707,7 @@ describe('glmProvider.fetch', () => {
 					code: 200,
 					msg: 'ok',
 					success: true,
-					data: { fiveHourResets: [{ recordId: 1, expireTime: '2026-11-07 23:59:59', available: true }], weekResets: [] },
+					data: { fiveHourResets: [{ expireTime: '2026-11-07 23:59:59', available: true }], weekResets: [] },
 				});
 			}
 			if (url.includes('/boosterPack/usage/remaining')) {
@@ -750,6 +800,107 @@ describe('glmProvider.fetch', () => {
 		expect(messages).not.toContain('subscriber-personal-profile');
 		expect(messages).not.toContain('reset-secret');
 		expect(messages).not.toContain('pack-secret');
+	});
+
+	it('parses the real nested credit-usage schema for MODEL and MCP', async () => {
+		const logger = { log: vi.fn() };
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.includes('usageType=MODEL')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: {
+						granularity: 'HOUR',
+						timezone: 'Asia/Shanghai',
+						summary: {
+							totalCredits: { value: '12.5000', trend: '0.0000' },
+							cacheHitRate: { value: '66.6', trend: '1.0' },
+							averageDailyCredits: { value: '3.2', trend: '0.1' },
+						},
+						modelUsage: {
+							xTime: ['2026-12-23 00:00:00'],
+							periodTypes: ['OFF_PEAK'],
+							totalUsage: { totalTokens: 100, totalCredits: '12.5000', totalModelCallCount: 2 },
+							modelDataList: [{
+								modelName: 'GLM-5.4',
+								inputCreditsUsage: ['10'],
+								outputCreditsUsage: ['2.5'],
+								totalCreditsUsage: ['12.5'],
+								inputTokensUsage: [10],
+								outputTokensUsage: [90],
+								totalTokensUsage: [100],
+							}],
+							modelSummaryList: [{ modelName: 'GLM-5.4', totalCredits: 12.5, totalTokens: 100, sortOrder: 1 }],
+						},
+					},
+				});
+			}
+			if (url.includes('usageType=MCP')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: {
+						summary: { totalCredits: { value: '2.0000', trend: '0.0000' } },
+						mcpUsage: {
+							xTime: ['2026-12-23 00:00:00'],
+							totalUsage: { totalCredits: '2.0000', totalMcpCalls: 3 },
+							mcpDataList: [{
+								toolCode: 'search-prime',
+								toolName: '联网搜索',
+								creditsUsage: ['2'],
+								mcpCallCount: ['3'],
+								totalCredits: '2',
+								totalUsageCount: 3,
+							}],
+						},
+					},
+				});
+			}
+			return Promise.reject(new Error('legacy fallback should not run'));
+		});
+
+		const result = await glmDetailProvider.fetchDetail('day', 'credit-schema-key', undefined, logger) as { modelUsage?: ModelUsageData; toolUsage?: ToolUsageData };
+		expect(result.modelUsage?.unit).toBe('credits');
+		expect(result.modelUsage?.totalCredits).toBe(12.5);
+		expect(result.modelUsage?.cacheHitRate).toBe(66.6);
+		expect(result.modelUsage?.avgCredits).toBe(3.2);
+		expect(result.modelUsage?.modelSeries[0]?.tokensUsage).toStrictEqual([12.5]);
+		expect(result.toolUsage?.unit).toBe('credits');
+		expect(result.toolUsage?.toolSeries[0]).toMatchObject({ toolCode: 'search-prime', usageCount: [2], totalUsageCount: 2 });
+		expect(result.toolUsage?.history[0]?.calls).toBe(3);
+	});
+
+	it('extracts TIME_LIMIT usageDetails from quota into mcpUsageDetails', async () => {
+		vi.mocked(getJson).mockImplementation(url => {
+			if (url.includes('/quota/limit')) {
+				return Promise.resolve({
+					code: 200,
+					msg: 'ok',
+					success: true,
+					data: {
+						limits: [{
+							type: 'TIME_LIMIT', unit: 5, number: 1, percentage: 1, usage: 1000, currentValue: 4, nextResetTime: 1758000000000,
+							usageDetails: [
+								{ modelCode: 'search-prime', usage: 4 },
+								{ modelCode: 'web-reader', usage: 0 },
+								{ modelCode: 'zread', usage: 0 },
+							],
+						}],
+						level: 'pro',
+					},
+				});
+			}
+			return Promise.reject(new Error('unavailable'));
+		});
+
+		const result = await glmProvider.fetch('mcp-details-key', undefined) as GlmServiceData;
+		expect(result.mcpUsageDetails).toStrictEqual([
+			{ toolCode: 'search-prime', usage: 4 },
+			{ toolCode: 'web-reader', usage: 0 },
+			{ toolCode: 'zread', usage: 0 },
+		]);
 	});
 
 	it('passes the logger to lazy detail requests and preserves partial failure results', async () => {

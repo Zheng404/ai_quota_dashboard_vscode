@@ -1,6 +1,6 @@
 # AI Quota Dashboard
 
-> 仅面向 VSCode 的 AI Coding Plan 配额用量仪表盘。通过手动配置的 API Key，追踪 GLM Coding Plan (CN) 与 Kimi Membership 的配额消耗。
+> 仅面向 VSCode 的 AI Coding Plan 配额用量仪表盘。通过手动配置的 API Key，追踪 GLM Coding Plan 与 Kimi Membership 的配额消耗。
 
 <p align="center">
   <a href="https://marketplace.visualstudio.com/items?itemName=Zheng404.ai-quota-dashboard">
@@ -18,11 +18,11 @@
 
 | 能力 | 说明 |
 |------|------|
-| GLM Coding Plan (CN) | 配额进度（含新版 CREDIT_LIMIT 积分槽）、订阅摘要、重置卡/加油包、模型/工具详情、credit-usage 优先回落、峰谷提示、当日/近 7 天/近 30 天趋势 |
-| Kimi Membership | 会员等级徽章、5 小时频率限制、本周用量，以及接口实际返回时的月度总额和 Coding 用量 |
+| GLM Coding Plan | 配额进度（含新版 CREDIT_LIMIT 积分槽）、订阅摘要、重置卡/加油包、模型/工具详情、credit-usage 优先回落、峰谷提示、当日/近 7 天/近 30 天趋势 |
+| Kimi Membership | 会员等级徽章、5 小时频率限制、官网口径的本月总使用量（含 Kimi/Code 构成），以及 Extra Usage/加油包余额与月度限额 |
 | 状态栏与仪表盘 | 状态栏显示配额和重置倒计时；侧边栏 Webview 提供服务管理与详情 |
 | 无缝刷新与错误保留 | 刷新期间保留旧卡片；缺少 Key 显示独立配置态，刷新失败时保留上次正常数据并明确标记过期 |
-| 安全配置与诊断 | 设置页仅回显 Key 掩码；Kimi 可编辑官方 CN/Global endpoint；全局设置提供字段级校验反馈 |
+| 安全配置与诊断 | 设置页仅回显 Key 掩码；GLM/Kimi 均可选择官方 CN/Global endpoint；全局设置提供字段级校验反馈 |
 | 配额预警 | 任一新鲜槽位达到阈值时显示 VSCode 警告，30 分钟冷却；缺 Key 或过期数据不触发预警 |
 | AFK 检测 | 长时间无编辑器活动后跳过自动轮询，恢复活动后继续 |
 | 本地历史 | 历史用量保存在 `globalState`，最多保留 30 天 |
@@ -51,12 +51,12 @@ code --install-extension ai-quota-dashboard-2.0.0.vsix
 
 1. 安装扩展并打开活动栏中的「AI 配额」。
 2. 切换到「服务」标签，点击「添加服务」。
-3. 选择 GLM 或 Kimi，填写显示名称和 API Key，然后保存。Kimi 还可在「API 地址」中选择官方国内站或国际站 origin。
+3. 选择 GLM 或 Kimi，填写显示名称和 API Key，然后保存。GLM 与 Kimi 的「API 地址」均支持 CN/Global 下拉选择；历史自定义 endpoint 会作为「当前自定义」保留。
 4. 返回「仪表盘」查看配额。尚未配置 Key 的服务会显示「去配置」，不会持续显示加载动画。
 
 | 服务 | 凭证 | 获取位置 |
 |------|------|----------|
-| GLM Coding Plan (CN) | Coding Plan 套餐 API Key，作为 Bearer Token 使用 | [个人编程套餐 → 套餐概览](https://bigmodel.cn/coding-plan/personal/overview)；标准 API Key 不消耗套餐额度 |
+| GLM Coding Plan | Coding Plan 套餐 API Key，作为 Bearer Token 使用 | [个人编程套餐 → 套餐概览](https://bigmodel.cn/coding-plan/personal/overview)；标准 API Key 不消耗套餐额度 |
 | Kimi Membership | `sk-` 开头的 Kimi Code API Key | [Kimi Code 控制台](https://www.kimi.com/code/) |
 
 Kimi 仅接受 Code API Key。网页 Cookie、网页 JWT 等非 `sk-` 凭证不会被用于发起请求。
@@ -91,27 +91,31 @@ API Key 保存在 VSCode Secret Storage，且只在 Extension Host 内读取和�
 
 ### GLM 展示
 
-- 每 5 小时、每周及 MCP 每月等接口返回的配额槽；新版积分制套餐显示 `CREDIT_LIMIT` 积分槽，历史趋势按 credits/tokens/percent/calls 区分语义。
-- 套餐等级、订阅 productName/status 与可用续费时间；若未检测到 Coding Plan 额度，会提示确认使用的是套餐 Key 而不是标准 API Key。
-- 附加权益区显示 5小时/每周重置卡、加油包余额、生效中加油包和 7 天内临期提醒；GLM 高峰/非高峰按 Asia/Shanghai 提示，非高峰为 0.5x 积分。
+- 每 5 小时、每周及 MCP 每月等接口返回的配额槽；新版积分制套餐显示 `CREDIT_LIMIT` 积分槽，历史趋势按 credits/tokens/percent/calls 区分语义。百分比和计数均无法解析的槽位会被跳过，不伪造 0%。
+- 套餐等级、订阅 productName/status 与可用续费时间；只有明确的“无 Coding Plan”业务响应才提示检查套餐 Key，普通服务端错误保留为刷新错误。
+- 附加权益区显示 5小时/每周重置卡、加油包余额、生效中加油包和 7 天内临期提醒；峰谷计费提示仅对中国站积分套餐显示，按 Asia/Shanghai 判断，非高峰为 0.5x 积分；Token 套餐和 Global 不展示该提示。
 - 模型用量和工具用量两个详情标签，均支持当日、近 7 天、近 30 天；V3 积分制优先使用 credit-usage 口径并展示 Cache 命中率/日均积分，接口不可用时回落旧 model/tool 口径。
 - 首次进入仪表盘只加载配额/订阅/附加权益；当日与范围详情由详情面板按需懒加载，避免详情接口拖慢首屏。全局刷新保留已缓存范围及 `detailStates`。
-- 可用重置卡会显示“使用”按钮；该操作必须二次确认，成功后刷新服务，不会自动消耗重置卡。
+- GLM 的 type/credit 探测缓存按 origin + Authorization 哈希区分，换 endpoint 不复用旧探测结果；`resetData`、移除服务和配置变更会同步清理 provider 进程内缓存。
+- 重置卡按张只读显示：无可用卡时不显示；每张显示 `5h重置` / `周重置` 和各自到期时间，不提供用卡操作。
+- 加油包无余额、无生效订单时整个附加权益区隐藏，不显示“无加油包”占位。
+- 旧接口 `GET /api/coding/paas/v4/users/me/balance` 已实测对 Coding Plan Key 返回 404，不作为额度来源；配额与加油包分别以来 `/api/monitor/usage/quota/limit` 和 `/api/biz/boosterPack/*`。
 - 同一服务与范围的并发请求会按 `serviceId:range` 去重。空响应、模型与工具用量同时缺失或请求失败会进入可重试错误态，不会清空其他范围；完成时基于最新服务快照合并，避免覆盖并发刷新的配额或过期状态。
 - 模型/工具主标签与时间范围子标签共享详情面板，面板通过复合 `aria-labelledby` 同时关联当前两级标签，并提供加载状态、错误提示和重试按钮。
 
 ### Kimi 展示与响应兼容
 
-Kimi Provider 使用同一 API Key 并行请求 `GET /coding/v1/usages` 与 `GET /coding/v1/me`，两个请求始终共用同一官方 HTTPS origin。设置中的 endpoint 可编辑为 `https://api.kimi.com`（CN，默认）或 `https://api.kimi.ai`（Global）；路径会被忽略，非官方 origin、非 HTTPS、非默认端口或非法 URL 均回退到 CN 默认站，不会把 Key 发往自定义第三方主机。
+Kimi Provider 使用同一 API Key 并行请求 `GET /coding/v1/usages` 与 `GET /coding/v1/me`，两个请求始终共用同一官方 HTTPS origin。设置中的 endpoint 可编辑为 `https://api.kimi.com`（CN，默认）或 `https://api.kimi.ai`（Global）；路径会被忽略，非官方 origin、非 HTTPS、非默认端口或非法 URL 均回退到 CN 默认站，不会把 Key 发往自定义第三方主机。会员等级按 origin + Key 哈希缓存 10 分钟，失败不缓存，配额刷新仍沿用服务缓存。
 
-`/me` 返回的 `user_level_name` 用于头部「会员 · 等级」徽章；会员请求失败或字段为空时显示「会员等级暂不可用，配额不受影响」，不影响配额展示，降级原因只写入安全日志。用量响应同时兼容两类结构：
+`/me` 返回的 `user_level_name` 用于头部「会员 · 等级」徽章；会员请求失败或字段为空时显示「会员等级暂不可用，配额不受影响」，不影响配额展示，降级原因只写入安全日志。除等级名外的 `/me` 个人资料字段不会被读取、展示或记录。用量响应同时兼容两类结构：
 
-- 旧字段：`usage` 与 `limits[]`。支持 `usedPercent`、`used`/`limit`、`resetAt`/`resetTime`，也兼容 `limits[]` 中的 `window`/`detail` 嵌套结构。5 小时窗口优先精确匹配 300 分钟，缺失时取可换算的最短窗口。
-- 新字段：`usages.limit_5h`、`limit_7d`、`limit_month_total`、`limit_month_code`。`used_ratio` 是 0–1 比例，接受有限数字或数字字符串；`reset_time` 用于重置时间。
+- 旧字段：`limits[]`。支持 `usedPercent`、`used`/`limit`/`remaining`、`resetAt`/`resetTime`，也兼容 `window`/`detail` 嵌套结构。5 小时窗口优先精确匹配 300 分钟，缺失时取可换算的最短窗口。旧 `usage` 与 `limit_7d` 周字段已取消，不再展示。
+- 新字段：`usages.limit_5h`、`limit_month_total`、`limit_month_code`。`used_ratio` 是 0–1 比例，接受有限数字或数字字符串；重置时间兼容 `reset_time/resetTime/resetAt/reset_at`。
+- 未使用窗口可能省略 `used` 只返回 `remaining`；实现会用 `limit - remaining` 反推 `used`，显式 `used: 0` 优先，因此 0% 的 5h 窗口不会消失。
 
-旧 `limits[]` 是 5 小时槽的主选，旧 `usage` 是本周槽的主选；对应旧窗口不可用时才回退到新比例池。可用槽位按 5 小时、本周、本月总额、本月 Coding 的顺序展示。
+旧 `limits[]` 是 5 小时槽的主选；旧 `usage` 与 `limit_7d` 周字段已取消，不再展示。可用槽位按 5 小时、本月总使用量的顺序展示。`limit_month_total` 是月度总额，`limit_month_code` 只是其 Code 分项；两者会合并为一张官网口径的本月额度卡，进度条按 Kimi/Code 分段显示并在明细中标注构成，`aria-valuetext` 同步包含 Kimi/Code 百分比；forced-colors 主题使用系统 Highlight/Mark 适配。GLM/Kimi 侧边栏、状态栏和 tooltip 的使用率统一保留两位小数。Kimi 状态栏仅显示百分比，不带 `5h` / `月` 短标签，避免窗口误读。若旧计数与比例池在同一重置周期差异明显，tooltip 会给出弱提示，但显示口径仍保持旧计数优先。`boosterWallet` / `booster_wallet` 会解析为 Extra Usage/加油包余额与月度限额；无可用余额时整个区块隐藏，不显示“未开启/无加油包”占位。状态栏保留 5h 与本月总使用量核心窗口，完整窗口与构成在 tooltip 查看。
 
-**月度字段是可选的。** 只有接口返回有效 `limit_month_total` 或 `limit_month_code` 时才显示相应槽位；字段缺失或非法时直接省略，不显示伪造的 0%。并非所有账号都会返回月度配额。所有窗口均缺失或无效时，卡片显示响应结构错误。
+**月度字段是可选的。** 只有接口返回有效 `limit_month_total` 时才显示月度槽位；`limit_month_code` 缺失或非法时只省略构成明细，不会伪造 0%。并非所有账号都会返回月度配额。所有窗口均缺失或无效时，卡片显示响应结构错误。
 
 ## 常见问题与排障
 
@@ -209,7 +213,7 @@ npm run build     # 生成 out/extension.js 与 media/dashboard.js
 npm run watch     # 同时监听两个 bundle
 ```
 
-完整测试清单、Webview 独立类型检查、VSIX 打包和 CI 说明见 [DEVELOPMENT.md](DEVELOPMENT.md)。CI 只构建、测试并上传 VSCode VSIX；Release 在打包前强制执行 compile、lint、`typecheck:webview`、test、build，任一失败都会阻止 VSIX 打包与后续发布，发布资产只有 VSIX。
+完整测试清单、Webview 独立类型检查、VSIX 打包和 CI 说明见 [DEVELOPMENT.md](DEVELOPMENT.md)。CI 只构建、测试并上传 VSCode VSIX；Release 要求 tag 与已提交的 `package.json` 版本一致，并在打包前强制执行 compile、lint、`typecheck:webview`、test、build，任一失败都会阻止 VSIX 打包与后续发布；workflow 不自动修改版本或回写 `main`，发布资产只有 VSIX。
 
 ## 贡献与许可证
 

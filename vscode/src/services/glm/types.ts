@@ -11,11 +11,9 @@ export interface GlmDetailState {
 	message?: string;
 }
 
-/** 单张可用重置卡（仅包含手动用卡所需的只读字段）。 */
+/** 单张可用重置卡（仅展示到期时间，不提供用卡操作）。 */
 export interface GlmResetCardItemInfo {
-	recordId: number;
 	expireTime?: string;
-	grantType?: string;
 }
 
 /** GLM 额度重置卡汇总（customer-package-reset 接口的只读库存）。 */
@@ -79,16 +77,26 @@ export interface GlmExtras {
 	creditsPacks?: GlmCreditsPackInfo;
 }
 
+/** GLM MCP 月度额度在 quota 接口中自带的工具分项。 */
+export interface GlmMcpUsageDetail {
+	toolCode: string;
+	usage: number;
+}
+
 /** GLM 服务专用数据（扩展自 ServiceData） */
 export interface GlmServiceData extends ServiceData {
 	/** 套餐等级，如 'pro' */
 	level?: string;
+	/** quota/limit 的 TIME_LIMIT.usageDetails；旧 tool-usage 为空时用于展示 MCP 分项。 */
+	mcpUsageDetails?: GlmMcpUsageDetail[];
 	/** 下次续费时间，如 '2026-06-28' */
 	nextRenewTime?: string;
 	/** 当前订阅摘要（接口不可用时保持缺席）。 */
 	subscription?: GlmSubscriptionInfo;
 	/** 附加权益（重置卡/加油包），接口不可用时保持缺席。 */
 	extras?: GlmExtras;
+	/** 是否适用中国站积分套餐的峰谷计费提示。 */
+	peakHintEligible?: boolean;
 	/** 模型用量数据（默认当日，兼容旧数据） */
 	modelUsage?: ModelUsageData;
 	/** 工具用量数据（默认当日，兼容旧数据） */

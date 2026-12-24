@@ -1,9 +1,7 @@
 /** Kimi 配额标签常量（Code API 路径的主槽位与可选月度槽位） */
 export const KIMI_SLOT_LABELS = {
 	WINDOW: '频率限制明细',
-	MAIN: '本周用量',
-	MONTH_TOTAL: '本月总额度用量',
-	MONTH_CODE: '本月 Coding 用量（含于总额）',
+	MONTH_TOTAL: '本月总使用量',
 } as const;
 
 /** Kimi Code API 基础地址（国内站） */

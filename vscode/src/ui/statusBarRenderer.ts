@@ -35,6 +35,12 @@ export function compactCountdown(ts?: number): string {
 	return `${mins}m`;
 }
 
+/** 状态栏百分比统一保留两位小数，避免整数/一位小数造成精度误读。 */
+export function formatStatusPercent(percent: number): string {
+	const normalized = Number.isFinite(percent) ? Math.min(Math.max(percent, 0), 100) : 0;
+	return `${normalized.toFixed(2)}%`;
+}
+
 export function unitLabel(unit?: UsageUnit): string {
 	switch (unit) {
 		case 'credits': return '积分';
@@ -90,6 +96,8 @@ export interface TooltipQuotaLine {
 	resetsAt?: number;
 	/** 数值单位；缺省时按旧 tokens/percent 兼容展示。 */
 	unit?: UsageUnit;
+	/** 同一总额度下的构成说明，如 Kimi 月度总额中的 Code 分项。 */
+	breakdown?: { label: string; percent: number }[];
 	/** 是否用分割线与前一项分隔 */
 	dividerBefore?: boolean;
 }

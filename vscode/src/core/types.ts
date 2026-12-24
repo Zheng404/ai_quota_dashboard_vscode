@@ -30,6 +30,8 @@ export interface QuotaSlot {
 	resetsAt?: number;
 	/** 数值单位；未提供时按旧语义兼容处理。 */
 	unit?: UsageUnit;
+	/** 同一总额度下的构成说明，如 Kimi 总池中的 Code 分项。 */
+	breakdown?: { label: string; percent: number }[];
 }
 
 export interface UsagePoint {

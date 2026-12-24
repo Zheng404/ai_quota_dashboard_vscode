@@ -14,6 +14,27 @@ function getServiceSettings(kind: string): ServiceSettingsMeta | undefined {
 
 // ====== 设置页渲染器 ======
 
+function renderEndpointControl(meta: ServiceSettingsMeta, p: ServiceProfile): string {
+	if (!meta.endpointEditable) return '';
+	const id = escapeHtml(p.id);
+	const hintId = 'service-endpoint-hint-' + id;
+	const current = p.endpoint ?? '';
+	if (meta.endpointOptions && meta.endpointOptions.length > 0) {
+		const known = new Set(meta.endpointOptions.map(option => option.value));
+		const options = [...meta.endpointOptions];
+		if (current && !known.has(current)) {
+			options.push({ label: '当前自定义', value: current });
+		}
+		const optionsHtml = options.map(option =>
+			'<option value="' + escapeHtml(option.value) + '"' + (option.value === current ? ' selected' : '') + '>' + escapeHtml(option.label) + '</option>',
+		).join('');
+		return '<div class="form-group"><label class="form-label" for="service-endpoint-' + id + '">API 地址</label>' +
+			'<select class="form-input svc-endpoint" id="service-endpoint-' + id + '" aria-describedby="' + hintId + '">' + optionsHtml + '</select></div>';
+	}
+	return '<div class="form-group"><label class="form-label" for="service-endpoint-' + id + '">API 地址</label>' +
+		'<input type="url" class="form-input svc-endpoint" id="service-endpoint-' + id + '" value="' + escapeHtml(current) + '" placeholder="' + escapeHtml(meta.endpointPlaceholder ?? 'https://api.example.com') + '" autocomplete="off" spellcheck="false" inputmode="url"></div>';
+}
+
 function renderServiceItem(p: ServiceProfile, keys: Record<string, string>): string {
 	const meta = getServiceSettings(p.kind);
 	const id = escapeHtml(p.id);
@@ -23,7 +44,7 @@ function renderServiceItem(p: ServiceProfile, keys: Record<string, string>): str
 	const removeButton = '<button type="button" class="btn btn-sm btn-danger remove-service-btn" aria-label="移除 ' + name + ' 服务" aria-expanded="false" aria-controls="' + confirmId + '">' + renderIcon('trash-2') + '移除服务</button>';
 	const confirmHtml = '<div class="inline-confirm" id="' + confirmId + '" data-confirm-panel role="group" aria-labelledby="' + confirmId + '-title" hidden>' +
 		'<strong class="confirm-title" id="' + confirmId + '-title">移除 ' + name + '？</strong>' +
-		'<p class="confirm-copy">将删除此服务和本机 API Key。之后可以重新添加服务并再次输入密钥。</p>' +
+		'<p class="confirm-copy">将删除此服务和本机 API Key，操作不可撤销。</p>' +
 		'<div class="confirm-actions"><button type="button" class="btn btn-sm btn-secondary confirm-cancel">取消</button><button type="button" class="btn btn-sm btn-danger confirm-remove">继续移除</button></div>' +
 		'</div>';
 
@@ -38,25 +59,11 @@ function renderServiceItem(p: ServiceProfile, keys: Record<string, string>): str
 
 	const placeholder = meta.keyPlaceholder;
 	const key = keys[p.id] ?? '';
-	const hintId = 'service-key-hint-' + id;
 
-	let hintHtml = '<div class="form-row-hint" id="' + hintId + '">';
-	if (meta.keyHint) hintHtml += '<span class="form-hint">' + escapeHtml(meta.keyHint) + '</span>';
-	hintHtml += '<span class="form-hint key-state-hint">保持掩码不变会保留现有密钥；清空后保存将删除密钥；输入新值后保存将替换密钥。</span>';
-	if (meta.showHelpButton) {
-		hintHtml += '<button type="button" class="btn btn-link svc-help-btn" data-help-cmd="' + escapeHtml(meta.helpCommand) + '" aria-label="获取 ' + escapeHtml(kindLabel) + ' 密钥帮助">' + renderIcon('circle-help') + '如何获取密钥？</button>';
-	}
-	hintHtml += '</div>';
-
-	const authHtml = '<div class="form-group"><span class="form-label">认证方式</span><div class="form-value">手动 API Key <span class="form-hint">仅保存在本机 Secret Storage</span></div></div>' +
-		'<div class="form-group"><label class="form-label" for="service-key-' + id + '">API Key</label>' +
-		'<input type="password" class="form-input svc-key" id="service-key-' + id + '" placeholder="' + escapeHtml(placeholder) + '" value="' + escapeHtml(key) + '" autocomplete="off" spellcheck="false" aria-describedby="' + hintId + '">' + hintHtml + '</div>';
-	const endpointHintId = 'service-endpoint-hint-' + id;
-	const endpointHtml = meta.endpointEditable
-		? '<div class="form-group"><label class="form-label" for="service-endpoint-' + id + '">API 地址</label>' +
-			'<input type="url" class="form-input svc-endpoint" id="service-endpoint-' + id + '" value="' + escapeHtml(p.endpoint ?? '') + '" placeholder="' + escapeHtml(meta.endpointPlaceholder ?? 'https://api.example.com') + '" autocomplete="off" spellcheck="false" inputmode="url" aria-describedby="' + endpointHintId + '">' +
-			'<span class="form-hint" id="' + endpointHintId + '">支持对应服务的官方 API 地址；留空使用默认地址。</span></div>'
-		: '';
+	// 仅保留凭证输入，不展示认证方式、掩码保存规则、获取帮助等辅助文案。
+	const authHtml = '<div class="form-group"><label class="form-label" for="service-key-' + id + '">API Key</label>' +
+		'<input type="password" class="form-input svc-key" id="service-key-' + id + '" placeholder="' + escapeHtml(placeholder) + '" value="' + escapeHtml(key) + '" autocomplete="off" spellcheck="false"></div>';
+	const endpointHtml = renderEndpointControl(meta, p);
 	const actionsHtml = '<div class="svc-row-actions">' + removeButton +
 		'<button type="button" class="btn btn-sm btn-primary save-service-btn" aria-label="保存 ' + name + ' 配置">' + renderIcon('save') + '保存配置</button>' +
 		'</div>' + confirmHtml;
@@ -72,14 +79,10 @@ export function renderServiceListSettings(settings: SettingsPayload): string {
 	const options = serviceSettingsMap.map(s =>
 		'<option value="' + escapeHtml(s.kind) + '">' + escapeHtml(s.displayName) + '</option>',
 	).join('');
-	const empty = settings.profiles.length === 0
-		? '<div class="settings-empty">尚未添加服务。选择服务类型并添加，然后输入对应 API Key。</div>'
-		: '';
 	return '<section class="settings-section" aria-labelledby="services-settings-title">' +
 		'<h2 class="settings-title" id="services-settings-title">服务连接</h2>' +
-		'<p class="settings-description">配置显示名称与 API Key。密钥仅用于向对应官方 API 查询配额。</p>' +
 		'<div class="section-header"><div class="add-service-row"><label class="sr-only" for="new-service-kind">服务类型</label><select class="form-input add-service-select" id="new-service-kind">' + options + '</select><button type="button" class="btn btn-sm btn-primary" id="add-service-btn">' + renderIcon('plus') + '添加服务</button></div></div>' +
-		'<div id="services-list">' + items + empty + '</div></section>';
+		'<div id="services-list">' + items + '</div></section>';
 }
 
 function renderGlobalField(field: SaveGlobalField, label: string, value: number, hint: string): string {
@@ -94,14 +97,13 @@ function renderGlobalField(field: SaveGlobalField, label: string, value: number,
 export function renderGlobalSettings(settings: SettingsPayload): string {
 	return '<section class="settings-section" aria-labelledby="global-settings-title">' +
 		'<h2 class="settings-title" id="global-settings-title">全局设置</h2>' +
-		'<p class="settings-description">控制自动刷新、配额预警与离开检测。</p>' +
 		renderGlobalField('refreshInterval', '自动刷新间隔（秒）', settings.refreshInterval, '0 表示禁用，默认 60 秒；可设 0～86400，以 60 秒为步长。') +
 		renderGlobalField('warnThreshold', '预警阈值（0–1）', settings.warnThreshold, '使用率达到此比例时发送预警，默认 0.8；以 0.05 为步长。') +
 		renderGlobalField('afkThreshold', '离开检测（秒）', settings.afkThreshold, '无操作超过此时长后暂停自动刷新；0 表示禁用，默认 1 小时；最大 86400 秒。') +
 		'<div class="form-actions"><button type="button" class="btn btn-primary" id="save-global-btn"' + (globalSavePending ? ' disabled aria-busy="true"' : ' aria-busy="false"') + '>' + renderIcon(globalSavePending ? 'loader-circle' : 'save') + (globalSavePending ? '保存中…' : '保存全局配置') + '</button></div>' +
 		'<div class="form-status" id="save-global-status" role="status" aria-live="polite" aria-atomic="true"></div>' +
-		'<div class="danger-zone" aria-labelledby="reset-data-title"><h3 class="settings-title" id="reset-data-title">重置所有数据</h3><p class="settings-description">删除全部服务、API Key 和历史记录。VSCode 设置会保留，此操作不可撤销。</p><button type="button" class="btn btn-danger" id="reset-data-btn" aria-expanded="false" aria-controls="reset-data-confirm">重置所有数据</button>' +
-		'<div class="inline-confirm" id="reset-data-confirm" data-confirm-panel role="group" aria-labelledby="reset-data-confirm-title" hidden><strong class="confirm-title" id="reset-data-confirm-title">确定继续重置？</strong><p class="confirm-copy">重置后无法恢复。如果仍需这些 API Key，请取消并先自行备份。</p><div class="confirm-actions"><button type="button" class="btn btn-sm btn-secondary confirm-cancel">取消</button><button type="button" class="btn btn-sm btn-danger confirm-reset">继续重置</button></div></div>' +
+		'<div class="danger-zone" aria-labelledby="reset-data-title"><h3 class="settings-title" id="reset-data-title">重置所有数据</h3><p class="settings-description">删除服务、密钥与历史；保留 VSCode 设置，不可撤销。</p><button type="button" class="btn btn-danger" id="reset-data-btn" aria-expanded="false" aria-controls="reset-data-confirm">重置所有数据</button>' +
+		'<div class="inline-confirm" id="reset-data-confirm" data-confirm-panel role="group" aria-labelledby="reset-data-confirm-title" hidden><strong class="confirm-title" id="reset-data-confirm-title">确定继续重置？</strong><p class="confirm-copy">操作不可撤销，请先备份需要保留的 API Key。</p><div class="confirm-actions"><button type="button" class="btn btn-sm btn-secondary confirm-cancel">取消</button><button type="button" class="btn btn-sm btn-danger confirm-reset">继续重置</button></div></div>' +
 		'</div></section>';
 }
 
@@ -157,8 +159,8 @@ export function bindServiceEvents(onDismissConfirmation?: () => void): void {
 				key: item.querySelector<HTMLInputElement>('.svc-key')?.value ?? '',
 			};
 			const meta = serviceSettingsMap.find(s => s.kind === kind);
-			const endpointInput = item.querySelector<HTMLInputElement>('.svc-endpoint');
-			// 只有实际渲染了 endpoint 控件才提交；缺字段在后端表示保留，避免覆盖 GLM 既有配置。
+			const endpointInput = item.querySelector<HTMLInputElement | HTMLSelectElement>('.svc-endpoint');
+			// 只有实际渲染了 endpoint 控件才提交；缺字段在后端表示保留，避免覆盖既有配置。
 			if (meta?.endpointEditable && endpointInput) payload.endpoint = endpointInput.value.trim();
 			vscodeApi.postMessage({ command: 'saveService', data: payload });
 		});

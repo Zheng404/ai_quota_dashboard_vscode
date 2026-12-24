@@ -253,11 +253,14 @@ export class StatusBar {
 				md.appendMarkdown(`---\n\n`);
 			}
 
-			const pct = q.percent.toFixed(0);
+			const pct = q.percent.toFixed(2);
 			const usageText = q.used != null && q.limit != null
 				? ` · 已用 ${fmtNum(q.used)} / ${fmtNum(q.limit)} ${unitLabel(q.unit)}`
 				: '';
-			md.appendMarkdown(`**${escapeMarkdown(q.label)}** **${pct}%** 已使用${usageText}  \n`);
+			const breakdownText = q.breakdown?.length
+				? ` · ${q.breakdown.map(item => `${escapeMarkdown(item.label)} ${item.percent.toFixed(2).replace(/0$/, '')}%`).join(' / ')}`
+				: '';
+			md.appendMarkdown(`**${escapeMarkdown(q.label)}** **${pct}%** 已使用${usageText}${breakdownText}  \n`);
 
 			const filled = Number.isFinite(q.percent) ? Math.max(0, Math.min(20, Math.round((q.percent / 100) * 20))) : 0;
 			const bar = '█'.repeat(filled) + '░'.repeat(20 - filled);

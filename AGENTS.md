@@ -1,6 +1,6 @@
 # ai_quota_dashboard_vscode
 
-> 2.0.0：仅 VSCode 扩展，仅支持 GLM Coding Plan (CN) 与 Kimi Membership 的手动 API Key。本文是面向 AI 助手和维护者的当前实现说明；修改代码前先以源码和测试为准。
+> 2.0.0：仅 VSCode 扩展，仅支持 GLM Coding Plan 与 Kimi Membership 的手动 API Key。本文是面向 AI 助手和维护者的当前实现说明；修改代码前先以源码和测试为准。
 
 ## 项目定位
 
@@ -8,10 +8,10 @@ AI 配额用量仪表盘，不是行为追踪器。服务配置、Secret 与历�
 
 | 服务 | 目录 | 认证 | 当前能力 |
 |------|------|------|----------|
-| GLM Coding Plan (CN) | `vscode/src/services/glm/` | 手动 Coding Plan API Key（Bearer） | CREDIT_LIMIT/TOKENS_LIMIT/TIME_LIMIT 配额、订阅摘要、模型/工具详情、credit-usage 优先回落、重置卡/加油包、峰谷提示、范围懒加载 |
-| Kimi Membership | `vscode/src/services/kimi/` | 手动 Code API Key（`sk-`） | 会员等级徽章、5h、7d 主槽；新版响应存在有效字段时追加月度槽 |
+| GLM Coding Plan | `vscode/src/services/glm/` | 手动 Coding Plan API Key（Bearer） | CREDIT_LIMIT/TOKENS_LIMIT/TIME_LIMIT 配额、订阅摘要、模型/工具详情、credit-usage 优先回落、逐张重置卡/加油包、峰谷提示、范围懒加载、CN/Global endpoint 下拉选择 |
+| Kimi Membership | `vscode/src/services/kimi/` | 手动 Code API Key（`sk-`） | 会员等级徽章、5h、官网口径月度总使用量（含 Kimi/Code 构成）、Extra Usage/加油包余额与月度限额 |
 
-`ServiceProfile` 不再有 `dataSource`。运行时不存在浏览器端、独立数据接收服务或其他认证来源。
+`ServiceProfile` 不再有 `dataSource`。运行时不存在浏览器端、独立数据接收服务或其他认证来源。GLM type/credit 探测缓存按 origin + Authorization 哈希区分，`resetData`、移除服务和配置变更会同步清理 GLM 运行时缓存与 Kimi 会员缓存。
 
 ## 目录与技术栈
 
@@ -42,7 +42,8 @@ ai_quota_dashboard_vscode/
 │   │   │   │   ├── statusBar.ts / styles.ts / settings.ts / index.ts
 │   │   │   │   └── provider.test.ts / detailRanges.test.ts
 │   │   │   └── kimi/
-│   │   │       ├── provider.ts # Code API、新旧响应兼容与可选月度槽
+│   │   │       ├── provider.ts # Code API、新旧响应兼容、可选月度槽、booster_wallet 解析
+│   │   │       ├── format.ts   # Extra Usage/加油包金额格式化
 │   │   │       ├── types.ts / constants.ts
 │   │   │       ├── statusBar.ts / styles.ts / settings.ts / index.ts
 │   │   │       └── provider.test.ts
@@ -67,7 +68,7 @@ ai_quota_dashboard_vscode/
 │   ├── resources/              # 扩展图标
 │   ├── media/dashboard.js      # esbuild 产物，勿手改
 │   ├── out/extension.js        # esbuild 产物，勿手改
-│   ├── package.json            # 版本 2.0.0、贡献点、npm scripts
+│   ├── package.json            # 扩展清单、贡献点、npm scripts（版本以此文件为准）
 │   ├── esbuild.config.mjs      # extension CJS + webview IIFE
 │   ├── tsconfig.base.json      # strict/noEmit 公共编译选项
 │   ├── tsconfig.json           # Extension 程序，排除 src/webview
@@ -85,7 +86,7 @@ ai_quota_dashboard_vscode/
 | 运行时 | Node.js / VSCode Extension Host |
 | UI | WebviewView + 状态栏 + SVG |
 | 构建 | `tsc` noEmit 类型检查；esbuild 负责 emit |
-| 测试 | vitest，Node 环境，VSCode API mock |
+| 测试 | vitest，默认 Node 环境 + VSCode API mock；`*.dom.test.ts` 使用 happy-dom |
 | 存储 | Secret Storage、`globalState`、VSCode Settings |
 
 ## ServiceDescriptor 注册表
@@ -105,8 +106,6 @@ interface ServiceDescriptor {
   statusBarRenderer?: StatusBarRenderer;
   detailProvider?: DetailProvider;
   mergeDetailData?(existing: ServiceData, detail: unknown, range: string): void;
-  helpCommand?: string;
-  helpMessage?: string;
 }
 ```
 
@@ -171,7 +170,7 @@ interface DetailProvider {
 
 `isFreshServiceData()` 统一排除 `err`、`noKey` 与 `staleError`，历史保存和配额预警都必须使用该判定。`API_KEY_MASK = '••••••••'` 仅是设置页的显示标记，不是凭证或加密结果。
 
-GLM 的 `GlmServiceData` 额外包含 `level`、`nextRenewTime`、当日 `modelUsage`/`toolUsage`、`modelUsageByRange`/`toolUsageByRange`，以及 `detailStates?: Partial<Record<TimeRange, { status: 'loading' | 'ok' | 'error'; message?: string }>>`（`TimeRange = 'day' | 'week' | 'month'`）。Kimi 的 `KimiServiceData` 额外包含可选 `level`，仅来自 `/coding/v1/me` 的 `user_level_name`，用于卡片头部会员徽章；不包含其他个人资料。
+GLM 的 `GlmServiceData` 额外包含 `level`、`nextRenewTime`、当日 `modelUsage`/`toolUsage`、`modelUsageByRange`/`toolUsageByRange`、`peakHintEligible`，以及 `detailStates?: Partial<Record<TimeRange, { status: 'loading' | 'ok' | 'error'; message?: string }>>`（`TimeRange = 'day' | 'week' | 'month'`）。`peakHintEligible` 仅在中国站且存在积分槽时设为 `true`，Token/Global 不显示积分峰谷口径。Kimi 的 `KimiServiceData` 额外包含可选 `level`，仅来自 `/coding/v1/me` 的 `user_level_name`，用于卡片头部会员徽章；不包含其他个人资料。
 
 ## 激活、轮询与刷新
 
@@ -210,7 +209,7 @@ pullAll()
 - 手动刷新与设置变更均只清缓存、不清空旧 `serviceData`。失败时 `staleError` 保留旧 slots、GLM 详情、历史和原 `updatedAt`，不写历史、不预警；成功时清除 `noKey`/`staleError`。
 - GLM 范围合并函数当前位置是 `src/services/glm/detailRanges.ts`，由 `extension.ts` 导入；它同时保留 `detailStates`。`mergeGlmDetailData` 仍在 `services/glm/provider.ts`，只负责把一次详情结果写入范围缓存，二者职责不同。
 - GLM 详情范围只接受 `day`、`week`、`month`；descriptor 必须同时提供 `detailProvider` 与 `mergeDetailData`。请求按 `serviceId:range` 在 `detailRequests` Map 中去重，完成或失败后清理，可再次重试。
-- 详情开始写 `loading`，有效结果写 `ok`；异常、空响应或同时缺少模型/工具用量写 `error` 并显示重试，不能永久停留在 loading。配额与详情的网络等待后都必须重新读取 `serviceData` 最新快照再合并，避免覆盖并发产生的新 slots、详情或 `staleError`；等待期间服务已删除时按最新 profiles 丢弃回写，late detail 不得复活卡片或缓存。
+- 详情开始写 `loading`，有效结果写 `ok`；异常、空响应或同时缺少模型/工具用量写 `error` 并显示重试，不能永久停留在 loading。首次配额尚未产生快照时不写详情状态、不创建空合成卡片，也不发起详情网络请求。配额与详情的网络等待后都必须重新读取 `serviceData` 最新快照再合并，避免覆盖并发产生的新 slots、详情或 `staleError`；等待期间服务已删除时按最新 profiles 丢弃回写，late detail 不得复活卡片或缓存。
 
 ## 2.0 清理迁移
 
@@ -252,7 +251,7 @@ pullAll()
 | `key` | 保留原 Secret | 删除 Secret | 替换 Secret |
 | `endpoint` | 保留原 profile endpoint | 删除 endpoint，使用默认值 | 更新 endpoint |
 
-`getCurrentSettings()` 只在 Extension 内读取 Secret，并向 Webview 回传 `API_KEY_MASK` 或空串，不明文发送 Key。`saveService` 将缺失、非 string 和 `API_KEY_MASK` 都映射为 `undefined`，掩码绝不能写入 Secret Storage。Webview 只有实际渲染 endpoint 控件时才提交该字段；GLM 当前 `endpointEditable: false`，所以未渲染控件不会意外清除既有 endpoint。Kimi 开放官方 origin 编辑。
+`getCurrentSettings()` 只在 Extension 内读取 Secret，并向 Webview 回传 `API_KEY_MASK` 或空串，不明文发送 Key。`saveService` 将缺失、非 string 和 `API_KEY_MASK` 都映射为 `undefined`，掩码绝不能写入 Secret Storage。Webview 只有实际渲染 endpoint 控件时才提交该字段；GLM/Kimi 当前均为 `endpointEditable: true`，通过 CN/Global 下拉选择官方 origin，历史自定义 endpoint 作为「当前自定义」保留。
 
 `saveGlobal` 在 Extension 内先验证 `refreshInterval`/`warnThreshold`/`afkThreshold` 三项均为有限数字且范围合法，**全部通过后才写 Settings**；失败返回 `{ ok:false, field?, message? }`，成功返回 `{ ok:true }`，宿主通过 `saveGlobalResult` 回发。Webview 另做空值、范围与步长预检和字段级反馈，但不替代后端校验。
 
@@ -298,7 +297,6 @@ Webview → Extension：
 | `removeService` | `{ id }` |
 | `saveGlobal` | `{ refreshInterval, warnThreshold, afkThreshold }` |
 | `resetData` | 无 |
-| `{helpCommand}` | 由 descriptor 帮助元数据匹配，如 `showGlmHelp`、`showKimiHelp` |
 
 ## 状态栏
 
@@ -312,18 +310,22 @@ Webview → Extension：
 
 `QuotaProvider.fetch()` 与 `DetailProvider.fetchDetail()` 均接受可选 `ProviderLogger`，Extension 统一传 `{ log }`。GLM 订阅/模型/工具降级及 Kimi `/me` 降级会记录错误 message；不得记录完整 Key、Authorization/请求头、`responseBody` 或 Kimi 个人资料。新增日志必须保持这一边界。
 
-### GLM Coding Plan (CN)
+### GLM Coding Plan
 
-默认 endpoint：`https://open.bigmodel.cn`。`ServiceProfile.endpoint` 可覆盖协议和主机；`extractDomain()` 会忽略其中的路径。
+默认 endpoint：`https://open.bigmodel.cn`（CN），也可在设置中选择 `https://api.z.ai`（Global）。`ServiceProfile.endpoint` 可覆盖协议和主机；`extractDomain()` 会忽略其中的路径。设置页对 GLM/Kimi 都使用 endpoint 下拉选择，历史自定义 endpoint 作为「当前自定义」保留。
 
 ```text
 GET /api/monitor/usage/quota/limit       Authorization: Bearer {API_KEY}
 GET /api/biz/subscription/list           Authorization: Bearer {API_KEY}
-GET /api/monitor/usage/model-usage?...   Authorization: Bearer {API_KEY}
-GET /api/monitor/usage/tool-usage?...    Authorization: Bearer {API_KEY}
+GET /api/biz/customer-package-reset/list?targetType=PERSONAL
+GET /api/biz/boosterPack/usage/remaining
+GET /api/biz/boosterPack/orders?tab=ACTIVE    仅检测到加油包时
+GET /api/monitor/usage/model-usage?...        DetailProvider fallback
+GET /api/monitor/usage/tool-usage?...         DetailProvider fallback
+GET /api/monitor/credit-usage/usage-detail?...&usageType=MODEL|MCP
 ```
 
-配额解析依据 `type`/`unit`/`number`，不依赖数组顺序；百分比 clamp 到 0–100，`nextResetTime` 兼容秒和毫秒。首次同时拉取配额、订阅（失败可缺省）和当日模型/工具详情；week/month 通过 DetailProvider 懒加载。
+配额解析依据 `type`/`unit`/`number`，不依赖数组顺序；有限百分比 clamp 到 0–100，`nextResetTime` 兼容秒和毫秒。百分比与可用计数均缺失时跳过该槽，不伪造 0%；原始 limits 存在但没有任何可解析槽时按结构错误处理。只有明确的「不存在 coding plan」消息进入无套餐空态，普通业务 500 仍抛刷新错误。首屏只拉配额/订阅/附加权益，详情由 DetailProvider 懒加载；`CREDIT_LIMIT` 优先 credit-usage，`TOKENS_LIMIT` 短时禁用 credit-usage 并回落旧接口。旧接口 `GET /api/coding/paas/v4/users/me/balance` 已实测 404，不作为额度来源。
 
 ### Kimi Membership
 
@@ -336,27 +338,26 @@ Authorization: Bearer {API_KEY}
 origin = https://api.kimi.com（CN，默认）或 https://api.kimi.ai（Global）
 ```
 
-`ServiceProfile.endpoint` 可在设置页编辑，Provider 归一化为官方 HTTPS origin，并确保 usages 与 me 共用同一 origin。路径被忽略；非官方 origin、HTTP、非默认端口、形似官方的其它主机及非法 URL 均回退 CN 默认站，Kimi 不依赖 GLM 的 endpoint 工具。
+`ServiceProfile.endpoint` 可在设置页通过 CN/Global 下拉选择编辑，Provider 归一化为官方 HTTPS origin，并确保 usages 与 me 共用同一 origin。路径被忽略；非官方 origin、HTTP、非默认端口、形似官方的其它主机及非法 URL 均回退 CN 默认站，Kimi 不依赖 GLM 的 endpoint 工具。GLM 同样支持 `https://api.z.ai` Global origin，沿用 GLM 的 `extractDomain()`。
 
-两个请求并行发起。`/me` 仅用于读取 `user_level_name` 并生成「会员 · 等级」头部徽章；请求失败或字段为空时，正常配额卡显示「会员等级暂不可用，配额不受影响」，不影响 `/usages` 配额解析，也不读取其他个人资料。加载骨架、缺 Key 和主错误卡不叠加该提示。
+两个请求并行发起。`/me` 仅用于读取 `user_level_name` 并生成「会员 · 等级」头部徽章；请求失败或字段为空时，正常配额卡显示「会员等级暂不可用，配额不受影响」，不影响 `/usages` 配额解析，也不读取其他个人资料。会员等级按 origin + API Key 哈希独立缓存 10 分钟，失败不缓存。加载骨架、缺 Key 和主错误卡不叠加该提示。
 
 旧响应：
 
-- `usage` → 本周槽。`usedPercent`（0–100）优先，否则用 `used/limit`；`resetAt` 与 `resetTime` 均可，兼容 ISO 字符串、秒/毫秒时间戳及数字字符串。
-- `limits[]` → 频率限制槽。扁平字段与 `window`/`detail` 嵌套均支持；扁平字段优先。优先 300 分钟窗口，否则选择可换算的最短窗口。
+- `usage` 是已取消的周字段，不再声明或参与卡片装配；`limits[]` 仍复用 `used/limit/remaining` 的计数解析语义。
+- `limits[]` → 频率限制槽。扁平字段与 `window`/`detail` 嵌套均支持；扁平字段优先，嵌套 `remaining` 会透传反推。优先 300 分钟窗口，否则选择可换算的最短窗口。
 
 新响应 `usages` 比例池：
 
 | 字段 | 用途 |
 |------|------|
 | `limit_5h` | 旧 5h 窗口不可用时的回退 |
-| `limit_7d` | 旧 `usage` 不可用时的回退 |
-| `limit_month_total` | 可选「本月总额度用量」 |
-| `limit_month_code` | 可选「本月 Coding 用量（含于总额）」 |
+| `limit_month_total` | 官网口径「本月总使用量」 |
+| `limit_month_code` | 本月总额中的 Code 分项，不渲染为独立额度 |
 
-`used_ratio` 契约固定为 0–1，接受有限数字或数字字符串，乘 100 后 clamp；不猜测 0–100 双量纲。`reset_time` 复用时间解析，非法时间只省略重置时间，不丢弃有效比例。旧窗口保持主选是为了延续计数口径并避免 ratio 精度差异改变既有显示；只有旧窗口缺失或无效才回退。
+`used_ratio` 契约固定为 0–1，接受有限数字或数字字符串，乘 100 后 clamp；不猜测 0–100 双量纲。重置时间兼容 `reset_time/resetTime/resetAt/reset_at`，非法时间只省略重置时间，不丢弃有效比例。Kimi 当前取消周限额：旧 `usage` 与 `limit_7d` 不再用于展示，只保留 5h 与月度总使用量；旧 `limits[]` 与 `usages.limit_5h` 按旧字段主选、比例回退。若旧计数与 ratio 在同一重置周期差异明显，只生成 tooltip 弱提示，不改变显示口径。
 
-槽位按可用的 5h、7d、month total、month code 排列。**月度完全取决于新字段是否存在且有效；缺失时不展示，不伪造 0%，也不能假设所有账号都有月度。** 全部窗口均缺失或无效才抛结构异常。测试 fixture 只证明解析兼容性，不证明线上字段对所有账号必现。
+槽位按可用的 5h、本月总使用量排列。`limit_month_code` 合并为月度总额卡的 Kimi/Code 构成说明；若 Code 缺失或非法，只省略构成明细。GLM/Kimi 侧边栏、状态栏和 tooltip 的使用率统一保留两位小数。状态栏仅显示百分比，不带 `5h` / `月` 标签；保留 5h、本月总使用量核心窗口，不再展示本周。**月度完全取决于 `limit_month_total` 是否存在且有效；缺失时不展示，不伪造 0%，也不能假设所有账号都有月度。** 全部窗口均缺失或无效才抛结构异常。测试 fixture 只证明解析兼容性，不证明线上字段对所有账号必现。
 
 ## 运行、测试与 CI
 
@@ -384,7 +385,7 @@ npx vitest run src/services/kimi/provider.test.ts
 
 | 文件 | 重点 |
 |------|------|
-| `src/extension.test.ts` | 公开命令、凭证规范化、刷新/删除/详情并发、激活与异常收敛 |
+| `src/extension.test.ts` | 公开命令、凭证规范化、刷新/删除/详情并发、首快照前详情拦截、激活与异常收敛 |
 | `src/core/cache.test.ts` | TTL、清空、LRU 访问/更新顺序、dispose |
 | `src/core/afk.test.ts` | 活动与 AFK 判定 |
 | `src/core/config.test.ts` | 写锁、缺失 profile、Key/endpoint 三态原子保存、Settings 与旧值迁移 |
@@ -400,11 +401,13 @@ npx vitest run src/services/kimi/provider.test.ts
 | `src/ui/statusBarRenderer.test.ts` | 倒计时、颜色、转义等 |
 | `src/webview/compute.test.ts` | 可见服务/骨架顺序、设置校验、面板重渲染守卫、已删服务状态清理 |
 | `src/webview/settings.test.ts` | 未知 kind 只读/转义与正常表单 |
+| `src/webview/settings.dom.test.ts` | happy-dom 真实表单保存、endpoint 选择与删除确认 |
+| `src/webview/cards/glm.dom.test.ts` | happy-dom 详情错误重试、范围切换、ARIA 与消息载荷 |
 | `src/webview/shared.test.ts` | 转义、fmtNum、渲染分发防御 |
 
-测试与源码同目录，命名 `{source}.test.ts`，统一使用 `src/test/mocks/vscode.ts`。单元测试聚焦解析、纯函数和存储逻辑，不代替 Webview DOM 测试、真实 API 联调或 F5 人工冒烟。
+测试与源码同目录，命名 `{source}.test.ts`，统一使用 `src/test/mocks/vscode.ts`。单元测试聚焦解析、纯函数和存储逻辑；`*.dom.test.ts` 通过文件级 `// @vitest-environment happy-dom` 覆盖关键 Webview 交互，仍不代替真实 API 联调或 F5 人工冒烟。
 
-CI（`.github/workflows/ci.yml`）只有 `vscode` job：Node 20、`npm ci`、lint、compile、typecheck:webview、build、断言扩展 bundle、test、非阻断生产依赖 audit、VSIX 打包与 7 天 Artifact。Release 由 `v*.*.*` tag 触发，只有 VSCode 与 GitHub Release 两个 job；VSCode job 先 compile，再按 **lint → typecheck:webview → test → build → package** 设置阻断门禁，全部成功后才上传 Artifact 和发布。发布资产只有 VSIX。`VSCE_PAT` 或 `OPENVSX_PAT` 为空时跳过对应市场发布。
+CI（`.github/workflows/ci.yml`）只有 `vscode` job：Node 20、`npm ci`、lint、compile、typecheck:webview、build、断言扩展 bundle、test、非阻断生产依赖 audit、VSIX 打包与 7 天 Artifact。Release 由 `v*.*.*` tag 触发，只有 VSCode 与 GitHub Release 两个 job；tag 必须与已提交的 `package.json` 版本一致，workflow 不自动 bump、提交或回写 `main`。VSCode job 先 compile，再按 **lint → typecheck:webview → test → build → package** 设置阻断门禁，全部成功后才上传 Artifact 和发布。发布资产只有 VSIX。`VSCE_PAT` 或 `OPENVSX_PAT` 为空时跳过对应市场发布。
 
 ## AI 使用指引
 
@@ -455,4 +458,4 @@ CI（`.github/workflows/ci.yml`）只有 `vscode` job：Node 20、`npm ci`、lin
 
 ---
 
-最后更新：2026-11-17
+最后更新：2026-12-23

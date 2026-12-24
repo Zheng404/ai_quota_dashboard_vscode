@@ -119,7 +119,6 @@ npm run test:watch
 - `styles`：服务 CSS，由仪表盘样式聚合器收集。
 - `statusBarRenderer`：可选状态栏定制。
 - `detailProvider` + `mergeDetailData`：可选详情懒加载，两者必须同时存在。
-- `helpCommand` + `helpMessage`：可选帮助按钮。
 
 卡片不属于 descriptor。`src/webview/cards/glm.ts` 和 `kimi.ts` 在 `src/webview/main.ts` 显式注册，由 `shared.ts` 按 `kind` 分发。
 
@@ -221,7 +220,7 @@ npx vitest run src/storage/migrations.test.ts
 
 | 测试文件 | 覆盖重点 |
 |----------|----------|
-| `src/extension.test.ts` | 公开命令、凭证规范化、刷新/删除/详情并发、激活与异常收敛 |
+| `src/extension.test.ts` | 公开命令、凭证规范化、刷新/删除/详情并发、首快照前详情拦截、激活与异常收敛 |
 | `src/core/cache.test.ts` | 缓存 TTL、清空、LRU 访问/更新顺序与生命周期 |
 | `src/core/afk.test.ts` | 活动检测 |
 | `src/core/config.test.ts` | 配置写锁、缺失 profile、Key/endpoint 三态原子保存、Settings 唯一可信源与迁移 |
@@ -230,22 +229,25 @@ npx vitest run src/storage/migrations.test.ts
 | `src/core/types.test.ts` | 颜色阈值 |
 | `src/services/glm/provider.test.ts` | GLM 配额、订阅、详情、时间解析、并行编排与安全 logger |
 | `src/services/glm/detailRanges.test.ts` | 范围缓存与 detailStates 合并 |
-| `src/services/kimi/provider.test.ts` | CN/Global 共用 origin、空值与有效窗口回退、旧 usage/limits、window/detail/resetTime、新 ratio 池、可选月度、会员降级与安全日志 |
+| `src/services/kimi/provider.test.ts` | CN/Global 共用 origin、空值与有效窗口回退、忽略旧 usage/limit_7d、扁平/嵌套 limits、resetTime、ratio 回退与冲突提示、可选月度、会员降级与安全日志 |
 | `src/storage/persistence.test.ts` | 损坏历史恢复与条目清洗、保存/合并、语义、保留策略、activeIds 与 noKey/staleError 过滤 |
 | `src/storage/migrations.test.ts` | v2 清理、manual 保留、幂等与失败重试 |
 | `src/ui/statusbar.test.ts` | 状态栏项生命周期、改名命令、staleError 提示与转义 |
 | `src/ui/statusBarRenderer.test.ts` | 倒计时、颜色与转义 |
 | `src/webview/compute.test.ts` | 服务可见性/骨架、设置校验、面板重渲染守卫与已删服务状态清理 |
 | `src/webview/settings.test.ts` | 未知 kind 只读/转义与正常表单 |
+| `src/webview/settings.dom.test.ts` | happy-dom 真实表单保存、endpoint 选择与删除确认 |
+| `src/webview/cards/glm.dom.test.ts` | happy-dom 详情错误重试、范围切换、ARIA 与消息载荷 |
 | `src/webview/shared.test.ts` | 转义、fmtNum、渲染分发防御 |
 
 约定：
 
 - 测试与源码同目录，命名 `{source}.test.ts`。
-- vitest 使用 Node 环境；`vscode` 模块 alias 到 `src/test/mocks/vscode.ts`。
+- vitest 默认使用 Node 环境；`vscode` 模块 alias 到 `src/test/mocks/vscode.ts`。
+- `*.dom.test.ts` 通过文件级 `// @vitest-environment happy-dom` 使用真实 DOM，覆盖设置保存/删除确认和 GLM 详情重试/范围切换。
 - 解析、迁移和存储修改必须补充对应 fixture/单元测试。
 - 测试 fixture 不证明服务端对所有账号返回相同字段，尤其不能据此声称 Kimi 月度配额必现。
-- 自动测试不覆盖完整 Webview DOM 交互；Extension 内详情请求去重/并发回写和复合 ARIA 也不等同于已完成屏幕阅读器或 F5 验证。真实 API、Secret Storage 实机行为和线上字段可用性不能由 fixture 推断。
+- DOM 测试与 Extension 并发测试不等同于完整屏幕阅读器或 F5 验证。真实 API、Secret Storage 实机行为和线上字段可用性不能由 fixture 推断。
 
 ## 添加新服务
 
@@ -294,7 +296,7 @@ code --install-extension ai-quota-dashboard-2.0.0.vsix
 - [ ] Kimi 分别验证 CN/Global 官方 origin；会员等级不可用时配额仍正常。仅在测试账号实际返回有效月度字段时核对月度槽，未返回时确认不伪造槽位，不要求月度能力必现。
 - [ ] 全局设置输入合法值可保存；空值、非数字、越界或步长不符时显示字段错误，且不发生部分写入。
 - [ ] 检查 VSIX 内容符合上述边界，并从 VSIX 安装后完成一次激活与基本刷新。
-- [ ] 如需验证危险的重置操作，只在隔离的 Extension Development Host 中进行，不在日常工作实例执行。
+- [ ] 如需验证「重置所有数据」，只在隔离的 Extension Development Host 中进行，不在日常工作实例执行。
 
 ## CI/CD
 
@@ -318,11 +320,11 @@ Extension 与 Webview 类型检查均已进入 CI；`vscode:prepublish` 也会�
 
 ### Release：`.github/workflows/release.yml`
 
-由 `v*.*.*` tag 触发：
+由 `v*.*.*` tag 触发。打 tag 前必须在发布提交中更新 `package.json`、lockfile 与对应 CHANGELOG 版本段，tag 版本必须与已提交的 package 版本一致；workflow 不自动 bump、提交或回写 `main`。
 
-- `vscode` job 对齐 tag 与 package 版本并执行 compile，随后按 **lint → `typecheck:webview` → test → build → package** 顺序设置阻断门禁；任一步失败都不会生成/上传发布 VSIX。成功后上传 90 天 Artifact，并在凭证存在时发布到 VSCode Marketplace 和 Open VSX。
+- `vscode` job 先严格校验 tag 与 package 版本并执行 compile，随后按 **lint → `typecheck:webview` → test → build → package** 顺序设置阻断门禁；任一步失败都不会生成/上传发布 VSIX。成功后上传 90 天 Artifact，并在凭证存在时发布到 VSCode Marketplace 和 Open VSX。
 - `github-release` job 只依赖 `vscode`，下载已通过上述门禁的 VSIX 并创建 GitHub Release，发布资产只有 VSIX。
-- `VSCE_PAT` 控制 Marketplace 发布，`OPENVSX_PAT` 控制 Open VSX 发布；对应 Secret 为空时跳过该发布步骤。
+- `VSCE_PAT` 控制 Marketplace 发布，`OPENVSX_PAT` 控制 Open VSX 发布；对应 Secret 为空时跳过该发布步骤，不影响版本提交与 tag 的一致性。
 
 ## 代码风格
 

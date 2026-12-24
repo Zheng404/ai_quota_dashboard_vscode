@@ -4,11 +4,8 @@ import type { ServiceSettingsMeta, SettingsPayload } from './types';
 
 const glmMeta: ServiceSettingsMeta = {
 	kind: 'glm',
-	displayName: 'GLM Coding Plan (CN)',
+	displayName: 'GLM Coding Plan',
 	keyPlaceholder: 'GLM API Key',
-	keyHint: 'GLM 密钥提示',
-	showHelpButton: true,
-	helpCommand: 'showGlmHelp',
 	endpointEditable: false,
 };
 
@@ -16,14 +13,12 @@ const kimiMeta: ServiceSettingsMeta = {
 	kind: 'kimi',
 	displayName: 'Kimi Membership',
 	keyPlaceholder: 'sk-...',
-	keyHint: 'Kimi 密钥提示',
-	showHelpButton: true,
-	helpCommand: 'showKimiHelp',
 	endpointEditable: true,
 	endpointPlaceholder: 'https://api.kimi.com',
 };
 
 let renderServiceListSettings: typeof import('./settings').renderServiceListSettings;
+let renderGlobalSettings: typeof import('./settings').renderGlobalSettings;
 let bindServiceEvents: typeof import('./settings').bindServiceEvents;
 let postMessage: ReturnType<typeof vi.fn>;
 
@@ -31,7 +26,7 @@ beforeAll(async () => {
 	postMessage = vi.fn();
 	vi.stubGlobal('acquireVsCodeApi', vi.fn(() => ({ postMessage })));
 	vi.stubGlobal('window', { __AQD_SETTINGS_META__: [glmMeta, kimiMeta] });
-	({ renderServiceListSettings, bindServiceEvents } = await import('./settings'));
+	({ renderServiceListSettings, renderGlobalSettings, bindServiceEvents } = await import('./settings'));
 });
 
 afterAll(() => {
@@ -47,6 +42,18 @@ function payload(profile: ServiceProfile, key = ''): SettingsPayload {
 		afkThreshold: 3600,
 	};
 }
+
+describe('renderServiceListSettings 空态与文案精简', () => {
+	it('空服务列表不显示添加提示，全局设置不显示总说明', () => {
+		const html = renderServiceListSettings({ profiles: [], keys: {}, refreshInterval: 60, warnThreshold: 0.8, afkThreshold: 3600 });
+		const globalHtml = renderGlobalSettings({ profiles: [], keys: {}, refreshInterval: 60, warnThreshold: 0.8, afkThreshold: 3600 });
+
+		expect(html).not.toContain('尚未添加服务');
+		expect(globalHtml).not.toContain('控制自动刷新');
+		expect(globalHtml).toContain('操作不可撤销');
+		expect(globalHtml).toContain('请先备份需要保留的 API Key');
+	});
+});
 
 describe('renderServiceListSettings 未知服务类型', () => {
 	it('渲染转义后的只读状态与删除确认，不渲染编辑或保存控件', () => {
@@ -91,6 +98,21 @@ describe('renderServiceListSettings 已支持服务', () => {
 		expect(html).not.toContain('不支持的服务类型');
 	});
 
+	it('隐藏认证方式、掩码保存规则、获取帮助和 endpoint 辅助文案', () => {
+		const html = renderServiceListSettings(payload({
+			id: 'glm-1',
+			kind: 'glm',
+			displayName: '我的 GLM',
+		}));
+
+		expect(html).toContain('svc-key');
+		expect(html).not.toContain('认证方式');
+		expect(html).not.toContain('仅保存在本机 Secret Storage');
+		expect(html).not.toContain('保持掩码不变');
+		expect(html).not.toContain('如何获取密钥');
+		expect(html).not.toContain('选择官方站点');
+	});
+
 	it('Kimi 保留可编辑 endpoint 表单', () => {
 		const html = renderServiceListSettings(payload({
 			id: 'kimi-1',
@@ -104,6 +126,34 @@ describe('renderServiceListSettings 已支持服务', () => {
 		expect(html).toContain('svc-endpoint');
 		expect(html).toContain('value="https://api.kimi.ai"');
 		expect(html).not.toContain('不支持的服务类型');
+	});
+
+	it('GLM 也支持 CN/Global 下拉选择，并保留未知自定义 endpoint', async () => {
+		const meta: ServiceSettingsMeta = {
+			...glmMeta,
+			endpointEditable: true,
+			endpointOptions: [
+				{ label: '中国站（默认）', value: 'https://open.bigmodel.cn' },
+				{ label: 'Global', value: 'https://api.z.ai' },
+			],
+		};
+		const previous = [...(window.__AQD_SETTINGS_META__ ?? [])];
+		window.__AQD_SETTINGS_META__ = [meta, kimiMeta];
+		vi.resetModules();
+		({ renderServiceListSettings } = await import('./settings'));
+		const html = renderServiceListSettings(payload({
+			id: 'glm-1',
+			kind: 'glm',
+			displayName: '我的 GLM',
+			endpoint: 'https://custom.example.com',
+		}));
+		window.__AQD_SETTINGS_META__ = previous;
+
+		expect(html).toContain('<select class="form-input svc-endpoint"');
+		expect(html).toContain('value="https://open.bigmodel.cn"');
+		expect(html).toContain('value="https://api.z.ai"');
+		expect(html).toContain('当前自定义');
+		expect(html).toContain('value="https://custom.example.com"');
 	});
 });
 

@@ -304,6 +304,27 @@ describe('扩展命令与刷新并发回归', () => {
 		expect(viewUpdates).toHaveLength(updateCountAfterRemoval);
 	});
 
+	it('首次配额尚未产生快照时，详情请求不创建空合成卡片', async () => {
+		const providerPending = deferred<ServiceData>();
+		testState.providerFetch.mockImplementation(() => providerPending.promise);
+		const fetchDetail = vi.spyOn(getGlmDetailProvider(), 'fetchDetail').mockResolvedValue({});
+		const mock = createMockContext(
+			[{ id: 'detail-before-quota', kind: 'glm', displayName: 'GLM' }],
+			{ 'apiKeys.detail-before-quota': 'detail-key' },
+		);
+		await activate(mock.ctx);
+		await vi.waitFor(() => expect(testState.providerFetch).toHaveBeenCalledTimes(1));
+
+		await executeCommand('aiQuotaDashboard.requestDetailRange', {
+			serviceId: 'detail-before-quota', range: 'week',
+		});
+
+		expect(fetchDetail).not.toHaveBeenCalled();
+		expect(viewUpdates.some(update => update.data.has('detail-before-quota'))).toBe(false);
+		providerPending.resolve(quotaData());
+		await drainRefreshQueue();
+	});
+
 	it('配额请求 pending 时完成 week 详情，成功刷新后保留详情与状态', async () => {
 		const detailPending = deferred<unknown>();
 		const providerPending = deferred<ServiceData>();

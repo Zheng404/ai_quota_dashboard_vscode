@@ -5,16 +5,12 @@ import {
 	TooltipMeta,
 	compactCountdown,
 	formatDateTime,
+	formatStatusPercent,
 } from '../../ui/statusBarRenderer';
 import { fmtNum } from '../../core/format';
 import { GlmCreditsPackInfo, GlmResetCardInfo, GlmServiceData } from './types';
 import { GLM_SLOT_LABELS } from './constants';
 import { getGlmPeakState } from './time';
-
-function formatResetCard(count: number, expiry?: string): string {
-	const base = `${count} 张`;
-	return expiry ? `${base} · 有效至 ${expiry}` : base;
-}
 
 function formatCreditsPacks(info: GlmCreditsPackInfo): string {
 	const hasBalance = (info.remaining ?? 0) > 0 || (info.packs ?? 0) > 0;
@@ -27,6 +23,16 @@ function formatCreditsPacks(info: GlmCreditsPackInfo): string {
 	const packs = info.packs != null ? ` · ${info.packs} 个包` : '';
 	const expiry = info.nearestExpireTime ? ` · 最近到期 ${formatDateTime(info.nearestExpireTime)}` : '';
 	return balance + packs + expiry;
+}
+
+function formatMembershipExpiry(nextRenewTime?: string): string | undefined {
+	if (!nextRenewTime) { return undefined; }
+	const ts = Date.parse(nextRenewTime);
+	if (Number.isNaN(ts)) { return `会员有效期至: ${nextRenewTime}`; }
+	const days = Math.ceil((ts - Date.now()) / 86400000);
+	return days > 0
+		? `会员有效期至: ${nextRenewTime}（约${days}天后）`
+		: `会员有效期至: ${nextRenewTime}`;
 }
 
 function isWithinDays(time: number | undefined, days: number): boolean {
@@ -43,20 +49,38 @@ function parseExpiryTime(expiry?: string): number | undefined {
 
 function buildExtrasLines(data: GlmServiceData): string[] | undefined {
 	const lines: string[] = [];
-	lines.push(`计费时段: ${getGlmPeakState().text}`);
+	if (data.peakHintEligible === true) {
+		lines.push(`计费时段: ${getGlmPeakState().text}`);
+	}
+	const hasCreditSlot = data.slots.some(slot => slot.unit === 'credits');
+	const hasTokenSlot = data.slots.some(slot => slot.unit === 'tokens');
+	if (hasCreditSlot) {
+		lines.push('套餐口径: 积分套餐');
+	} else if (hasTokenSlot) {
+		lines.push('套餐口径: Token 套餐');
+	}
 	const resetCards: GlmResetCardInfo | undefined = data.extras?.resetCards;
 	if (resetCards) {
-		lines.push(`5小时重置卡: ${formatResetCard(resetCards.fiveHourAvailable, resetCards.fiveHourNearestExpiry)}`);
-		lines.push(`每周重置卡: ${formatResetCard(resetCards.weekAvailable, resetCards.weekNearestExpiry)}`);
+		for (const card of resetCards.fiveHourCards ?? []) {
+			lines.push(`5h重置: ${card.expireTime ?? '有效期未知'}`);
+		}
+		for (const card of resetCards.weekCards ?? []) {
+			lines.push(`周重置: ${card.expireTime ?? '有效期未知'}`);
+		}
 		if (isWithinDays(parseExpiryTime(resetCards.fiveHourNearestExpiry), 7)) {
-			lines.push(`临期提醒: 5小时重置卡 ${resetCards.fiveHourNearestExpiry} 到期`);
+			lines.push(`临期提醒: 5h重置 ${resetCards.fiveHourNearestExpiry} 到期`);
 		}
 		if (isWithinDays(parseExpiryTime(resetCards.weekNearestExpiry), 7)) {
-			lines.push(`临期提醒: 每周重置卡 ${resetCards.weekNearestExpiry} 到期`);
+			lines.push(`临期提醒: 周重置 ${resetCards.weekNearestExpiry} 到期`);
 		}
 	}
+	const mcpDetails = (data.mcpUsageDetails ?? []).filter(item => item.usage > 0);
+	if (mcpDetails.length > 0) {
+		lines.push(`MCP 明细: ${mcpDetails.map(item => `${item.toolCode} ${item.usage} 次`).join(' · ')}`);
+	}
 	const creditsPacks = data.extras?.creditsPacks;
-	if (creditsPacks) {
+	const hasCreditsPacks = !!creditsPacks && ((creditsPacks.remaining ?? 0) > 0 || (creditsPacks.total ?? 0) > 0 || (creditsPacks.orders?.length ?? 0) > 0);
+	if (hasCreditsPacks && creditsPacks) {
 		lines.push(`加油包: ${formatCreditsPacks(creditsPacks)}`);
 		if (isWithinDays(creditsPacks.nearestExpireTime, 7)) {
 			lines.push(`临期提醒: 加油包 ${formatDateTime(creditsPacks.nearestExpireTime)} 到期`);
@@ -79,7 +103,7 @@ export const glmStatusBarRenderer: StatusBarRenderer<GlmServiceData> = {
 		return data.slots
 			.filter(s => s.label !== GLM_SLOT_LABELS.MCP_MONTHLY)
 			.map(s => ({
-				percentText: `${Math.round(s.percent)}%`,
+				percentText: formatStatusPercent(s.percent),
 				countdownText: compactCountdown(s.resetsAt),
 				percent: s.percent,
 			}));
@@ -87,11 +111,9 @@ export const glmStatusBarRenderer: StatusBarRenderer<GlmServiceData> = {
 
 	buildTooltipMeta(data): TooltipMeta {
 		return {
-			serviceDisplayName: 'GLM Coding Plan (CN)',
+			serviceDisplayName: 'GLM Coding Plan',
 			levelBadge: data.level?.toUpperCase(),
-			membershipExpiry: data.nextRenewTime
-				? `会员有效期至: ${data.nextRenewTime}`
-				: undefined,
+			membershipExpiry: formatMembershipExpiry(data.nextRenewTime),
 			extraLines: buildExtrasLines(data),
 		};
 	},

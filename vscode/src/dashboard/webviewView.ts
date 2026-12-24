@@ -67,12 +67,6 @@ export class DashboardWebviewViewProvider
               message.data,
             );
             return;
-          case 'useGlmResetCard':
-            await vscode.commands.executeCommand(
-              'aiQuotaDashboard.useGlmResetCard',
-              message.data,
-            );
-            return;
           case 'saveGlobal': {
             const result = await vscode.commands.executeCommand<SaveGlobalResult>(
               'aiQuotaDashboard.saveGlobal',
@@ -95,16 +89,6 @@ export class DashboardWebviewViewProvider
               message.data,
             );
             return;
-          default: {
-            // 通用 help 分发：匹配服务的 helpCommand
-            const desc = getAllDescriptors().find(
-              (d) => d.helpCommand === message.command,
-            );
-            if (desc?.helpMessage) {
-              vscode.window.showInformationMessage(desc.helpMessage, '确定');
-              return;
-            }
-          }
         }
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : String(err);
@@ -156,11 +140,9 @@ export class DashboardWebviewViewProvider
       kind: d.kind,
       displayName: d.displayName,
       keyPlaceholder: d.settings.keyPlaceholder,
-      keyHint: d.settings.keyHint,
-      showHelpButton: d.settings.showHelpButton,
-      helpCommand: d.helpCommand ?? '',
       endpointEditable: d.settings.endpointEditable,
       endpointPlaceholder: d.settings.endpointPlaceholder,
+      endpointOptions: d.settings.endpointOptions,
     }));
   }
 

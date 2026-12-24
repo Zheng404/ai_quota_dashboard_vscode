@@ -3,6 +3,9 @@ import * as vscode from 'vscode';
 import { StatusBar } from './statusbar';
 import { ServiceData } from '../core/types';
 import { GlmServiceData } from '../services/glm/types';
+import { KimiServiceData } from '../services/kimi/types';
+import { kimiStatusBarRenderer } from '../services/kimi/statusBar';
+import { glmStatusBarRenderer } from '../services/glm/statusBar';
 
 function mkData(id: string, name = id): ServiceData {
 	return { id, name, kind: 'test', slots: [], updatedAt: Date.now() };
@@ -127,7 +130,7 @@ describe('StatusBar staleError 提示', () => {
 		expect(tooltip).toContain('最近更新:');
 		expect(tooltip).toContain('*数据过期 · 刷新失败*');
 		expect(tooltip).toContain('*当前显示上次成功数据 · 网络请求超时*');
-		expect(tooltip).toContain('**本周配额** **42%** 已使用');
+		expect(tooltip).toContain('**本周配额** **42.00%** 已使用');
 		expect(tooltip).toContain('[刷新](command:aiQuotaDashboard.refreshService?');
 	});
 
@@ -146,6 +149,44 @@ describe('StatusBar staleError 提示', () => {
 	});
 });
 
+describe('GLM 状态栏小百分比', () => {
+	it('GLM 也按两位小数显示极小正使用率', () => {
+		const data: GlmServiceData = {
+			id: 'glm-small',
+			name: 'GLM',
+			kind: 'glm',
+			updatedAt: Date.now(),
+			slots: [{ label: '每5小时积分', percent: 0.03, resetsAt: Date.now() + 60_000 }],
+		};
+
+		const segments = glmStatusBarRenderer.filterSlots(data);
+		expect(segments[0]?.percentText).toBe('0.03%');
+	});
+});
+
+describe('Kimi 状态栏压缩', () => {
+	it('状态栏保留 5h 与月度总使用量，tooltip 仍由 buildTooltipQuotas 提供完整窗口', () => {
+		const now = Date.now();
+		const data: KimiServiceData = {
+			id: 'kimi',
+			name: 'Kimi',
+			kind: 'kimi',
+			updatedAt: now,
+			slots: [
+				{ label: '频率限制明细 (5hour)', percent: 7, used: 7, limit: 100, resetsAt: now + 60_000 },
+				{ label: '本月总使用量', percent: 4, resetsAt: now + 86_400_000 * 28 },
+			],
+		};
+
+		const statusSegments = kimiStatusBarRenderer.filterSlots(data);
+		expect(statusSegments.map(segment => segment.percent)).toEqual([7, 4]);
+		expect(statusSegments.map(segment => segment.percentText)).toEqual(['7.00%', '4.00%']);
+
+		const tooltipLabels = kimiStatusBarRenderer.buildTooltipQuotas(data).map(line => line.label);
+		expect(tooltipLabels).toEqual(['频率限制明细 (5hour)', '本月总使用量']);
+	});
+});
+
 describe('StatusBar GLM tooltip 附加权益', () => {
 	it('显示重置卡/加油包，并使用完整重置时间格式', () => {
 		const chunks: string[] = [];
@@ -161,11 +202,20 @@ describe('StatusBar GLM tooltip 附加权益', () => {
 			name: 'GLM',
 			kind: 'glm',
 			updatedAt: resetAt,
-			slots: [{ label: '每5小时积分', percent: 42, used: 5040, limit: 12000, resetsAt: resetAt }],
+			peakHintEligible: true,
+			nextRenewTime: '2999-01-01',
+			slots: [{ label: '每5小时积分', percent: 42, used: 5040, limit: 12000, unit: 'credits', resetsAt: resetAt }],
 			extras: {
 				resetCards: {
 					fiveHourAvailable: 3,
 					weekAvailable: 2,
+					fiveHourCards: [
+						{ expireTime: '2026-12-27 23:59:59' },
+						{ expireTime: '2026-12-28 23:59:59' },
+					],
+					weekCards: [
+						{ expireTime: '2026-12-28 23:59:59' },
+					],
 					fiveHourNearestExpiry: '2026-12-27 23:59:59',
 					weekNearestExpiry: '2026-12-28 23:59:59',
 				},
@@ -177,6 +227,7 @@ describe('StatusBar GLM tooltip 附加权益', () => {
 					nearestExpireTime: resetAt,
 				},
 			},
+			mcpUsageDetails: [{ toolCode: 'search-prime', usage: 4 }],
 		};
 
 		const bar = new StatusBar();
@@ -185,9 +236,28 @@ describe('StatusBar GLM tooltip 附加权益', () => {
 		const tooltip = chunks.join('');
 
 		expect(tooltip).toContain('最近更新: 2026-12-27 21:05:10');
+		expect(tooltip).toContain('会员有效期至: 2999\\-01\\-01（约');
+		expect(tooltip).toContain('计费时段:');
+		expect(tooltip).toContain('套餐口径: 积分套餐');
 		expect(tooltip).toContain('*重置时间: 2026-12-27 21:05:10');
-		expect(tooltip).toContain('5小时重置卡: 3 张 · 有效至 2026\\-12\\-27 23:59:59');
-		expect(tooltip).toContain('每周重置卡: 2 张 · 有效至 2026\\-12\\-28 23:59:59');
+		expect(tooltip).toContain('5h重置: 2026\\-12\\-27 23:59:59');
+		expect(tooltip).toContain('5h重置: 2026\\-12\\-28 23:59:59');
+		expect(tooltip).toContain('周重置: 2026\\-12\\-28 23:59:59');
+		expect(tooltip).toContain('MCP 明细: search\\-prime 4 次');
 		expect(tooltip).toContain('加油包: 8\\.4K / 60\\.0K 积分 · 1 个包 · 最近到期 2026\\-12\\-27 21:05:10');
+	});
+
+	it('Token 套餐 tooltip 不显示积分峰谷口径', () => {
+		const meta = glmStatusBarRenderer.buildTooltipMeta({
+			id: 'glm-token',
+			name: 'GLM',
+			kind: 'glm',
+			updatedAt: Date.now(),
+			peakHintEligible: false,
+			slots: [{ label: '每5小时额度', percent: 10, unit: 'tokens' }],
+		});
+
+		expect(meta.extraLines).toContain('套餐口径: Token 套餐');
+		expect(meta.extraLines?.some(line => line.startsWith('计费时段:'))).toBe(false);
 	});
 });

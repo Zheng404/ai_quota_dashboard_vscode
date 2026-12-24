@@ -6,7 +6,7 @@ import { glmStatusBarRenderer } from './statusBar';
 
 export const glmDescriptor: ServiceDescriptor = {
 	kind: 'glm',
-	displayName: 'GLM Coding Plan (CN)',
+	displayName: 'GLM Coding Plan',
 	defaultName: 'GLM',
 	badgeLabel: 'GLM',
 	badgeCssClass: 'badge-glm',
@@ -17,6 +17,4 @@ export const glmDescriptor: ServiceDescriptor = {
 	statusBarRenderer: glmStatusBarRenderer,
 	detailProvider: glmDetailProvider,
 	mergeDetailData: mergeGlmDetailData,
-	helpCommand: 'showGlmHelp',
-	helpMessage: 'GLM Coding Plan 请使用「个人编程套餐 → 套餐概览」创建的套餐 Key；标准 API Key 不消耗 Coding Plan 额度。获取入口：https://bigmodel.cn/coding-plan/personal/overview',
 };

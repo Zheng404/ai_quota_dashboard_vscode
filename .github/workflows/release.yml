@@ -34,11 +34,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Configure Git
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
       - name: Extract version from tag
         id: get_version
         run: |
@@ -47,24 +42,14 @@ jobs:
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
           echo "Extracted version: $VERSION"
 
-      - name: Update package.json version
+      - name: Verify package version matches tag
         run: |
           VERSION="${{ steps.get_version.outputs.VERSION }}"
           CURRENT=$(node -p "require('./package.json').version")
-          if [ "$VERSION" = "$CURRENT" ]; then
-            echo "package.json already at version $VERSION, skipping npm version"
-          else
-            npm version "$VERSION" --git-tag-version=false
-            echo "Updated package.json to version: $VERSION"
-          fi
-
-      - name: Commit version changes
-        run: |
-          git add package.json package-lock.json
-          if git diff --cached --quiet; then
-            echo "No version changes to commit"
-          else
-            git commit -m "chore: bump version to ${{ steps.get_version.outputs.VERSION }}"
+          if [ "$VERSION" != "$CURRENT" ]; then
+            echo "Tag version $VERSION does not match package.json version $CURRENT"
+            echo "Bump and commit the release version before tagging."
+            exit 1
           fi
 
       - name: Install vsce
@@ -145,12 +130,6 @@ jobs:
           fi
         env:
           SKIP_PUBLISH: ${{ secrets.OPENVSX_PAT == '' && 'true' || 'false' }}
-
-      - name: Push version changes to main
-        run: |
-          git fetch origin main
-          git rebase origin/main || git rebase --abort
-          git push origin HEAD:main
 
     outputs:
       vsix_file: ${{ steps.get_filename.outputs.VSIX_FILE }}

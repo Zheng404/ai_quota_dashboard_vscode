@@ -32,14 +32,12 @@ export interface DetailProvider {
 export interface ServiceSettingsDescriptor {
 	/** API Key 输入框的 placeholder，如 'API Key' 或 'kimi-auth Cookie 值' */
 	keyPlaceholder: string;
-	/** 输入框下方提示文字，空字符串表示无提示 */
-	keyHint: string;
-	/** 是否显示「如何获取？」帮助按钮 */
-	showHelpButton: boolean;
 	/** 是否允许编辑 API endpoint */
 	endpointEditable?: boolean;
 	/** API endpoint 输入框的 placeholder */
 	endpointPlaceholder?: string;
+	/** API endpoint 下拉选项；存在时用 select，否则保留 URL 输入框。 */
+	endpointOptions?: { label: string; value: string }[];
 }
 
 export interface ServiceDescriptor {
@@ -65,10 +63,6 @@ export interface ServiceDescriptor {
 	detailProvider?: DetailProvider;
 	/** 将详情数据合并到现有 ServiceData（需与 detailProvider 同时提供） */
 	mergeDetailData?(existing: ServiceData, detail: unknown, range: string): void;
-	/** 帮助命令标识（如 'showKimiHelp'），不设则无帮助按钮 */
-	helpCommand?: string;
-	/** 帮助提示内容 */
-	helpMessage?: string;
 }
 
 // re-export 供 provider 使用

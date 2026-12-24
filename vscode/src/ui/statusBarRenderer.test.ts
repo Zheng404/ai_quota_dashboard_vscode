@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { compactCountdown, formatDateTime, fullCountdown } from './statusBarRenderer';
+import { compactCountdown, formatDateTime, formatStatusPercent, fullCountdown } from './statusBarRenderer';
 
 describe('formatDateTime', () => {
 	it('formats local datetime as YYYY-MM-DD HH:mm:ss', () => {
@@ -10,6 +10,20 @@ describe('formatDateTime', () => {
 	it('returns N/A for missing or invalid timestamps', () => {
 		expect(formatDateTime(undefined)).toBe('N/A');
 		expect(formatDateTime(Number.NaN)).toBe('N/A');
+	});
+});
+
+describe('formatStatusPercent', () => {
+	it('formats small positive percentages with two decimals', () => {
+		expect(formatStatusPercent(0.03)).toBe('0.03%');
+		expect(formatStatusPercent(0.8)).toBe('0.80%');
+		expect(formatStatusPercent(1)).toBe('1.00%');
+	});
+
+	it('keeps zero, rounded and invalid percentages stable at two decimals', () => {
+		expect(formatStatusPercent(0)).toBe('0.00%');
+		expect(formatStatusPercent(7)).toBe('7.00%');
+		expect(formatStatusPercent(Number.NaN)).toBe('0.00%');
 	});
 });
 
