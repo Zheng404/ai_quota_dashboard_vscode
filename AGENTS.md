@@ -69,11 +69,12 @@ ai_quota_dashboard_vscode/
 │   ├── media/dashboard.js      # esbuild 产物，勿手改
 │   ├── out/extension.js        # esbuild 产物，勿手改
 │   ├── package.json            # 扩展清单、贡献点、npm scripts（版本以此文件为准）
+│   ├── README.md               # Marketplace 与 VSIX 用户文档
 │   ├── esbuild.config.mjs      # extension CJS + webview IIFE
 │   ├── tsconfig.base.json      # strict/noEmit 公共编译选项
 │   ├── tsconfig.json           # Extension 程序，排除 src/webview
 │   ├── tsconfig.webview.json   # Webview 独立程序，含 DOM lib
-│   ├── vitest.config.ts        # Node 环境、vscode mock alias
+│   ├── vitest.config.ts        # 默认 Node 环境、vscode mock alias；DOM 测试按文件声明 happy-dom
 │   ├── eslint.config.mjs
 │   └── CHANGELOG.md
 ├── README.md / CONTRIBUTING.md / DEVELOPMENT.md / SECURITY.md / AGENTS.md
@@ -394,11 +395,14 @@ npx vitest run src/services/kimi/provider.test.ts
 | `src/core/types.test.ts` | 颜色等级 |
 | `src/services/glm/provider.test.ts` | GLM 配额、详情、时间解析、并行编排与安全降级 logger |
 | `src/services/glm/detailRanges.test.ts` | 详情范围及 detailStates 保留、新值优先 |
+| `src/services/glm/time.test.ts` | Asia/Shanghai 峰谷时段与跨时区边界 |
 | `src/services/kimi/provider.test.ts` | 凭证路由、CN/Global 共用 origin、空值与有效窗口回退、新旧窗口、嵌套/resetTime、ratio 回退、可选月度、会员降级与安全日志 |
 | `src/storage/persistence.test.ts` | 损坏历史恢复与条目清洗、读写/合并、语义、本地日期、activeIds 与 noKey/staleError 过滤 |
 | `src/storage/migrations.test.ts` | v2 保留/清理、幂等、失败重试、孤儿历史 |
 | `src/ui/statusbar.test.ts` | 状态栏项更新/删除、改名命令、dispose、staleError 提示与转义 |
 | `src/ui/statusBarRenderer.test.ts` | 倒计时、颜色、转义等 |
+| `src/webview/cards/glm.test.ts` | GLM 卡片、附加权益、峰谷资格与详情渲染 |
+| `src/webview/cards/kimi.test.ts` | Kimi 月度构成、会员徽章与加油包隐藏边界 |
 | `src/webview/compute.test.ts` | 可见服务/骨架顺序、设置校验、面板重渲染守卫、已删服务状态清理 |
 | `src/webview/settings.test.ts` | 未知 kind 只读/转义与正常表单 |
 | `src/webview/settings.dom.test.ts` | happy-dom 真实表单保存、endpoint 选择与删除确认 |
@@ -407,7 +411,7 @@ npx vitest run src/services/kimi/provider.test.ts
 
 测试与源码同目录，命名 `{source}.test.ts`，统一使用 `src/test/mocks/vscode.ts`。单元测试聚焦解析、纯函数和存储逻辑；`*.dom.test.ts` 通过文件级 `// @vitest-environment happy-dom` 覆盖关键 Webview 交互，仍不代替真实 API 联调或 F5 人工冒烟。
 
-CI（`.github/workflows/ci.yml`）只有 `vscode` job：Node 20、`npm ci`、lint、compile、typecheck:webview、build、断言扩展 bundle、test、非阻断生产依赖 audit、VSIX 打包与 7 天 Artifact。Release 由 `v*.*.*` tag 触发，只有 VSCode 与 GitHub Release 两个 job；tag 必须与已提交的 `package.json` 版本一致，workflow 不自动 bump、提交或回写 `main`。VSCode job 先 compile，再按 **lint → typecheck:webview → test → build → package** 设置阻断门禁，全部成功后才上传 Artifact 和发布。发布资产只有 VSIX。`VSCE_PAT` 或 `OPENVSX_PAT` 为空时跳过对应市场发布。
+CI（`.github/workflows/ci.yml`）只有 `vscode` job：Node 20、`npm ci`、lint、compile、typecheck:webview、build、断言扩展 bundle、test、非阻断生产依赖 audit、VSIX 打包与 7 天 Artifact。Release 由 `v*.*.*` tag 触发，只有 VSCode 与 GitHub Release 两个 job；tag 必须与已提交的 `package.json` 版本一致，workflow 不自动 bump、提交或回写 `main`。VSCode job 先 compile，再按 **lint → typecheck:webview → test → build → package** 设置阻断门禁，全部成功后才上传 Artifact 和发布。GitHub Release job 从同一 tag 的 CHANGELOG 提取对应版本段并传给 `body_path`，说明为空则阻断；不得退回无内容的占位发布。发布资产只有 VSIX，包根必须包含 README/CHANGELOG/LICENSE，且不包含 src、测试、node_modules、tsconfig 或 sourcemap。`VSCE_PAT` 或 `OPENVSX_PAT` 为空时跳过对应市场发布。
 
 ## AI 使用指引
 
@@ -458,4 +462,4 @@ CI（`.github/workflows/ci.yml`）只有 `vscode` job：Node 20、`npm ci`、lin
 
 ---
 
-最后更新：2026-12-23
+最后更新：2026-12-24

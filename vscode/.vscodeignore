@@ -6,7 +6,7 @@
 # === Source & Build Config ===
 src/**
 *.ts
-tsconfig.json
+tsconfig*.json
 eslint.config.mjs
 vitest.config.ts
 esbuild.config.mjs
@@ -43,6 +43,7 @@ resources/*.svg
 AGENTS.md
 opencode.json
 
-# === Cache & Logs ===
+# === Release Artifacts, Cache & Logs ===
+*.vsix
 .eslintcache
 *.log

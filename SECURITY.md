@@ -2,7 +2,7 @@
 
 ## 安全模型
 
-AI Quota Dashboard 2.0.0 是仅 VSCode 的本地配额查看器：
+AI Quota Dashboard 2.0.0 起是仅 VSCode 的本地配额查看器：
 
 - 用户手动添加 GLM/Kimi 服务并提供 API Key。
 - 扩展在 Extension Host 内读取对应 Key，向 GLM/Kimi 官方 API 查询配额。
@@ -38,7 +38,7 @@ Secret Storage 由 VSCode 管理，并在平台支持时使用操作系统密钥
 | 明确清空为空字符串 | 删除原 Secret，卡片进入独立未配置态 |
 | 输入其他新字符串 | 替换原 Secret |
 
-endpoint 也采用 `undefined` 保留、空串删除、新值更新的三态。只有实际渲染 endpoint 控件时才提交该字段；GLM 当前未渲染此控件，因此保存名称或 Key 不会意外清除已有 endpoint。
+endpoint 也采用 `undefined` 保留、空串删除、新值更新的三态。只有实际渲染 endpoint 控件时才提交该字段；GLM/Kimi 均渲染 CN/Global 下拉选择，历史自定义 endpoint 作为「当前自定义」保留，不会因保存名称或 Key 被意外清除。
 
 ## 网络边界
 
@@ -46,17 +46,18 @@ endpoint 也采用 `undefined` 保留、空串删除、新值更新的三态。�
 
 | 服务 | 官方 origin 与路径 | 认证 |
 |------|--------------------|------|
-| GLM | 默认 `https://open.bigmodel.cn` 下的配额、订阅、模型与工具用量端点 | `Authorization: Bearer {API_KEY}` |
+| GLM CN（默认） | `https://open.bigmodel.cn` 下的配额、订阅、附加权益、模型与工具用量端点 | `Authorization: Bearer {API_KEY}` |
+| GLM Global | `https://api.z.ai` 下对应的 GLM API 端点 | `Authorization: Bearer {API_KEY}` |
 | Kimi CN（默认） | `https://api.kimi.com/coding/v1/usages` 与 `/coding/v1/me` | `Authorization: Bearer {API_KEY}` |
 | Kimi Global | `https://api.kimi.ai/coding/v1/usages` 与 `/coding/v1/me` | `Authorization: Bearer {API_KEY}` |
 
 Kimi 非 `sk-` 凭证会在请求前被拒绝。Kimi endpoint 可在设置中编辑，但 Provider 只接受上述两个官方 HTTPS origin；路径会被忽略，HTTP、非官方主机、非默认端口、形似官方的其它主机或非法 URL 都回退 CN 默认站。usages 与 me 始终使用同一归一化 origin，不能分别指向不同站点。
 
-GLM 支持既有 endpoint 覆盖；如通过配置自定义该值，应使用可信主机，因为 Key 会随请求发送到该主机。Kimi 的 origin 白名单不适用于 GLM。
+GLM 设置提供上述 CN/Global 选项，并保留历史自定义 endpoint；如使用自定义主机，Key 会随请求发送到该主机，因此只允许配置可信地址。Kimi 的官方 origin 白名单不适用于 GLM。GLM 可选组织/项目 ID 仅在两者均填写时附加 `Bigmodel-Organization` 与 `Bigmodel-Project` 请求头，不写入 Webview。
 
 HTTP 客户端提供：
 
-- 请求总时长上限（默认 30 秒；当前 Provider 请求使用 15 秒）。
+- 请求总时长上限（HTTP 客户端默认 30 秒；配额/详情通常 15 秒，GLM 附加权益 5 秒）。
 - 响应体默认 5MB 上限，超出即中止。
 - HTTP 错误与 JSON 解析错误显式抛出。
 - 可选网络/5xx 重试能力；默认重试次数为 0。
@@ -148,4 +149,4 @@ Kimi `/me` 请求失败或等级为空时显示「会员等级暂不可用，配
 
 ---
 
-最后更新：2026-11-17
+最后更新：2026-12-24

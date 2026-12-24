@@ -46,6 +46,8 @@ ai_quota_dashboard_vscode/
 │   ├── out/                    # extension.js，构建产物
 │   ├── media/                  # dashboard.js，构建产物
 │   ├── package.json            # 扩展清单与 scripts
+│   ├── README.md               # Marketplace 与 VSIX 用户文档
+│   ├── CHANGELOG.md / LICENSE  # 发布说明与许可证
 │   ├── esbuild.config.mjs      # 两个 bundle 的构建配置
 │   ├── tsconfig.base.json      # strict/noEmit 公共配置
 │   ├── tsconfig.json           # Extension 侧，排除 Webview
@@ -176,7 +178,7 @@ npm run build
 
 设置面板采用数据指纹、编辑焦点与确认面板守卫，避免轮询重渲染冲掉输入或确认状态；已删除服务的前端卡片状态按当前 profiles 清理。未知 kind 只显示转义后的只读配置与删除入口，不渲染凭证或编辑表单。新增动态文本必须继续经过 HTML/Markdown 转义。
 
-Key 设置不再把明文发送到 Webview：`settings.keys[id]` 只有 `API_KEY_MASK` 或空串。保存消息中 `key` 的 `undefined`（含 mask、缺失或非 string）表示保留 Secret，空串表示删除，新字符串表示替换；`endpoint` 同样遵循 `undefined` 保留、空串删除、新值更新。前端只在 endpoint 控件实际渲染时提交该字段，因此 GLM 当前未开放编辑时不会误删旧 endpoint。掩码只是 UI 标记，不是加密值，绝不能写入 Secret Storage。公开保存/新增命令拒绝非法 kind；保存目标 profile 已删除时返回失败，不写 Secret 或配置，也不触发刷新。
+Key 设置不再把明文发送到 Webview：`settings.keys[id]` 只有 `API_KEY_MASK` 或空串。保存消息中 `key` 的 `undefined`（含 mask、缺失或非 string）表示保留 Secret，空串表示删除，新字符串表示替换；`endpoint` 同样遵循 `undefined` 保留、空串删除、新值更新。前端只在 endpoint 控件实际渲染时提交该字段；GLM/Kimi 均渲染 CN/Global 下拉选择，历史自定义 endpoint 作为「当前自定义」保留。掩码只是 UI 标记，不是加密值，绝不能写入 Secret Storage。公开保存/新增命令拒绝非法 kind；保存目标 profile 已删除时返回失败，不写 Secret 或配置，也不触发刷新。
 
 全局设置由 `webview/compute.ts` 做空值、有限数字、范围和步长预检，Extension 再做三项全量范围校验，全部通过后才写 Settings。宿主将命令结果以 `saveGlobalResult` 回发，设置页按 `field` 显示字段错误、焦点和保存状态，不能静默填默认值或发生部分校验失败后才开始写入。
 
@@ -195,7 +197,7 @@ GLM 详情面板使用复合 ARIA：`aria-labelledby` 同时指向当前模型/�
 
 全局三项设置只写 Settings；旧 `globalState` 值通过一次性迁移搬入 Settings。`clearAllData()` 清除 profiles 对应 Secret 与全部 `globalState`，不会清除 VSCode Settings。历史读取与持久化合并会清洗损坏条目，保存前按当前 profiles 的 `activeIds` 排除已删除服务。
 
-网络请求只发往 GLM/Kimi API 以查询配额。Kimi 的 endpoint 可在服务设置中选择 `https://api.kimi.com` 或 `https://api.kimi.ai`，Provider 只接受这两个官方 HTTPS origin，`/coding/v1/usages` 与 `/coding/v1/me` 共用归一化结果；非法或非官方值回退 CN 默认站。GLM 仍支持既有 endpoint 覆盖，修改保存逻辑时不得因未渲染输入框而清除它。
+网络请求只发往 GLM/Kimi API 以查询配额。Kimi 的 endpoint 可在服务设置中选择 `https://api.kimi.com` 或 `https://api.kimi.ai`，Provider 只接受这两个官方 HTTPS origin，`/coding/v1/usages` 与 `/coding/v1/me` 共用归一化结果；非法或非官方值回退 CN 默认站。GLM 可在设置中选择 `https://open.bigmodel.cn` 或 `https://api.z.ai`，历史自定义 endpoint 仍会保留；自定义 GLM 主机将接收对应 Bearer Key，只允许使用可信地址。
 
 `getJson`/`postJson` 对 2xx 非 JSON Content-Type 和缺失 Content-Type 抛出不含响应正文的安全错误，兼容 charset 与 `+json`。Provider 的 fetch/detail logger 为可选参数；GLM 订阅、模型、工具以及 Kimi 会员等级降级只记录安全 message，不记录 Key、请求头、`responseBody` 或个人资料。Kimi `/me` 失败不阻断 `/usages`，正常卡显示会员等级不可用提示。
 
@@ -229,11 +231,14 @@ npx vitest run src/storage/migrations.test.ts
 | `src/core/types.test.ts` | 颜色阈值 |
 | `src/services/glm/provider.test.ts` | GLM 配额、订阅、详情、时间解析、并行编排与安全 logger |
 | `src/services/glm/detailRanges.test.ts` | 范围缓存与 detailStates 合并 |
+| `src/services/glm/time.test.ts` | Asia/Shanghai 峰谷时段与跨时区边界 |
 | `src/services/kimi/provider.test.ts` | CN/Global 共用 origin、空值与有效窗口回退、忽略旧 usage/limit_7d、扁平/嵌套 limits、resetTime、ratio 回退与冲突提示、可选月度、会员降级与安全日志 |
 | `src/storage/persistence.test.ts` | 损坏历史恢复与条目清洗、保存/合并、语义、保留策略、activeIds 与 noKey/staleError 过滤 |
 | `src/storage/migrations.test.ts` | v2 清理、manual 保留、幂等与失败重试 |
 | `src/ui/statusbar.test.ts` | 状态栏项生命周期、改名命令、staleError 提示与转义 |
 | `src/ui/statusBarRenderer.test.ts` | 倒计时、颜色与转义 |
+| `src/webview/cards/glm.test.ts` | GLM 卡片、附加权益、峰谷资格与详情渲染 |
+| `src/webview/cards/kimi.test.ts` | Kimi 月度构成、会员徽章与加油包隐藏边界 |
 | `src/webview/compute.test.ts` | 服务可见性/骨架、设置校验、面板重渲染守卫与已删服务状态清理 |
 | `src/webview/settings.test.ts` | 未知 kind 只读/转义与正常表单 |
 | `src/webview/settings.dom.test.ts` | happy-dom 真实表单保存、endpoint 选择与删除确认 |
@@ -272,16 +277,16 @@ npm install -g @vscode/vsce
 vsce package
 
 # 或指定输出文件
-vsce package --out ai-quota-dashboard-2.0.0.vsix
+vsce package --out ai-quota-dashboard-2.1.0.vsix
 ```
 
 安装：
 
 ```bash
-code --install-extension ai-quota-dashboard-2.0.0.vsix
+code --install-extension ai-quota-dashboard-2.1.0.vsix
 ```
 
-也可在 VSCode 扩展面板选择「从 VSIX 安装」。打包后应检查 VSIX 包含 `out/extension.js`、`media/dashboard.js`、资源和清单，不包含源码、测试、node_modules 或 sourcemap。
+也可在 VSCode 扩展面板选择「从 VSIX 安装」。打包后应检查 VSIX 包含 `package.json`、`README.md`、`CHANGELOG.md`、`LICENSE.txt`、`out/extension.js`、`media/dashboard.js` 和资源图标，不包含 `src/`、测试、`node_modules`、TypeScript 配置或 sourcemap。可用 `vsce ls` 预览，用 `unzip -l <file>.vsix` 复核最终资产。
 
 ## 发布前人工冒烟
 
@@ -320,10 +325,27 @@ Extension 与 Webview 类型检查均已进入 CI；`vscode:prepublish` 也会�
 
 ### Release：`.github/workflows/release.yml`
 
-由 `v*.*.*` tag 触发。打 tag 前必须在发布提交中更新 `package.json`、lockfile 与对应 CHANGELOG 版本段，tag 版本必须与已提交的 package 版本一致；workflow 不自动 bump、提交或回写 `main`。
+由 `v*.*.*` tag 触发。打 tag 前必须在发布提交中更新 `package.json`、lockfile、Marketplace README（如能力有变化）与对应 CHANGELOG 版本段，tag 版本必须与已提交的 package 版本一致；workflow 不自动 bump、提交或回写 `main`。
+
+推荐发布顺序：
+
+```bash
+cd vscode
+npm ci
+npm run lint
+npm run compile
+npm run typecheck:webview
+npm test
+npm run build
+VERSION=$(node -p "require('./package.json').version")
+npx @vscode/vsce package --out "ai-quota-dashboard-${VERSION}.vsix"
+npx @vscode/vsce ls
+```
+
+人工检查 VSIX 和 F5 冒烟后，先提交版本与文档变更，再对**该发布提交**创建并推送 `v<version>` tag。不要把 tag 指向旧提交，也不要依赖 workflow 补写版本。
 
 - `vscode` job 先严格校验 tag 与 package 版本并执行 compile，随后按 **lint → `typecheck:webview` → test → build → package** 顺序设置阻断门禁；任一步失败都不会生成/上传发布 VSIX。成功后上传 90 天 Artifact，并在凭证存在时发布到 VSCode Marketplace 和 Open VSX。
-- `github-release` job 只依赖 `vscode`，下载已通过上述门禁的 VSIX 并创建 GitHub Release，发布资产只有 VSIX。
+- `github-release` job 只依赖 `vscode`，从同一 tag 的 `vscode/CHANGELOG.md` 提取对应版本正文，下载已通过门禁的 VSIX，并通过 `body_path` 创建 GitHub Release；找不到非空版本说明会阻断发布，发布资产只有 VSIX。
 - `VSCE_PAT` 控制 Marketplace 发布，`OPENVSX_PAT` 控制 Open VSX 发布；对应 Secret 为空时跳过该发布步骤，不影响版本提交与 tag 的一致性。
 
 ## 代码风格
@@ -335,4 +357,4 @@ Extension 与 Webview 类型检查均已进入 CI；`vscode:prepublish` 也会�
 
 ---
 
-最后更新：2026-11-17
+最后更新：2026-12-24

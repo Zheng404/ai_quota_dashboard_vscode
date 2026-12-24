@@ -26,7 +26,8 @@ npm test
 - 修改解析、配置或迁移逻辑时，补充同目录的 vitest 测试。
 - 使用 TypeScript strict mode，注释使用中文，提交信息遵循 Conventional Commits。
 - 不要手改 `out/` 或 `media/` 中的构建产物；修改源文件后重新构建。
-- 行为变更应同步更新相关文档，避免文档与实现不一致。
+- 行为变更应同步更新根目录 `README.md`、Marketplace 用户文档 `vscode/README.md` 与 `vscode/CHANGELOG.md`；开发或安全边界变化还需更新 `DEVELOPMENT.md` / `SECURITY.md`，避免文档与实现不一致。
+- 发布版本前确认 `package.json`、lockfile 与 CHANGELOG 版本段一致；详细门禁、VSIX 检查和 tag 顺序见 `DEVELOPMENT.md`。
 - 完整实现与维护约定见 [AGENTS.md](AGENTS.md)。
 
 ## 报告问题

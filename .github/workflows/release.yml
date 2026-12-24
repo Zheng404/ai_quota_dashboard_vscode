@@ -70,24 +70,6 @@ jobs:
       - name: Build bundles
         run: npm run build
 
-      - name: Extract release notes from CHANGELOG
-        run: |
-          VERSION="${{ steps.get_version.outputs.VERSION }}"
-          awk -v ver="$VERSION" '
-            index($0, "## [" ver "]") == 1 { capture=1; next }
-            capture && index($0, "## [") == 1 { exit }
-            capture { print }
-          ' CHANGELOG.md > .github-release-notes.md
-
-          if [ ! -s .github-release-notes.md ]; then
-            echo "No release notes found for version $VERSION in CHANGELOG.md"
-            echo "Release $VERSION" > .github-release-notes.md
-          fi
-
-          echo "--- Release Notes ---"
-          cat .github-release-notes.md
-          echo "---"
-
       - name: Package VSIX
         run: vsce package
         continue-on-error: false
@@ -141,6 +123,28 @@ jobs:
     needs: [vscode]
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract release notes from CHANGELOG
+        working-directory: vscode
+        run: |
+          VERSION="${{ needs.vscode.outputs.version }}"
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { capture=1; next }
+            capture && index($0, "## [") == 1 { exit }
+            capture { print }
+          ' CHANGELOG.md > .github-release-notes.md
+
+          if [ ! -s .github-release-notes.md ]; then
+            echo "No release notes found for version $VERSION in CHANGELOG.md"
+            exit 1
+          fi
+
+          echo "--- Release Notes ---"
+          cat .github-release-notes.md
+          echo "---"
+
       - name: Download VSIX artifact
         uses: actions/download-artifact@v4
         with:
@@ -151,9 +155,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ./artifacts/${{ needs.vscode.outputs.vsix_file }}
+          body_path: vscode/.github-release-notes.md
           draft: false
           prerelease: false
-          generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

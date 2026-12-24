@@ -39,10 +39,10 @@
 
 ### VSIX
 
-从 [GitHub Releases](https://github.com/Zheng404/ai_quota_dashboard_vscode/releases) 下载 `.vsix`。以下以 2.0.0 为例，在下载目录执行，或替换为实际文件路径：
+从 [GitHub Releases](https://github.com/Zheng404/ai_quota_dashboard_vscode/releases) 下载 `.vsix`。以下以 2.1.0 为例，在下载目录执行，或替换为实际文件路径：
 
 ```bash
-code --install-extension ai-quota-dashboard-2.0.0.vsix
+code --install-extension ai-quota-dashboard-2.1.0.vsix
 ```
 
 也可以在 VSCode 扩展面板选择「从 VSIX 安装」。
