@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-24
+
 ### 新增 (Added)
 
 - **MiniMax M Plan 支持**：新增内置服务 `minimax`，通过官方公开接口 `GET {api.minimax.cn|api.minimax.io}/backend/account/token_plan/remains_percent` 查询 5 小时窗口与周窗口的已用百分比与重置时间。
@@ -616,7 +618,8 @@
 - Webview JS 为字符串拼接，无类型检查
 - `warnThreshold` 配置声明但未实际触发警告通知
 
-[Unreleased]: https://github.com/Zheng404/ai_quota_dashboard_vscode/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/Zheng404/ai_quota_dashboard_vscode/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/Zheng404/ai_quota_dashboard_vscode/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/Zheng404/ai_quota_dashboard_vscode/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/Zheng404/ai_quota_dashboard_vscode/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Zheng404/ai_quota_dashboard_vscode/releases/tag/v2.0.0
