@@ -56,8 +56,9 @@ export function createRegistry(initial: ServiceDescriptor[] = []): ServiceRegist
 
 import { glmDescriptor } from './glm';
 import { kimiDescriptor } from './kimi';
+import { minimaxDescriptor } from './minimax';
 
-const _defaultRegistry = createRegistry([glmDescriptor, kimiDescriptor]);
+const _defaultRegistry = createRegistry([glmDescriptor, kimiDescriptor, minimaxDescriptor]);
 
 export const getDescriptor = _defaultRegistry.getDescriptor;
 export const getAllDescriptors = _defaultRegistry.getAllDescriptors;

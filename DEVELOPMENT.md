@@ -1,6 +1,6 @@
 # 开发者指南
 
-> AI Quota Dashboard 2.0.0 只包含 VSCode 扩展。本文覆盖 GLM/Kimi 手动 API Key 服务的开发、测试、Webview 构建、VSIX 打包和 CI。
+> AI Quota Dashboard 2.2.0 只包含 VSCode 扩展。本文覆盖 GLM/Kimi/MiniMax 手动 API Key 服务的开发、测试、Webview 构建、VSIX 打包和 CI。
 
 ## 前置要求
 
@@ -33,13 +33,14 @@ ai_quota_dashboard_vscode/
 │   │   ├── extension.ts        # 激活、v2 清理、命令、轮询与预警
 │   │   ├── core/               # 类型、配置、HTTP、缓存、AFK、格式化
 │   │   ├── services/
-│   │   │   ├── registry.ts     # 仅 GLM/Kimi
+│   │   │   ├── registry.ts     # GLM/Kimi/MiniMax
 │   │   │   ├── glm/            # Provider、详情、状态栏、样式、设置与测试
-│   │   │   └── kimi/           # 新旧响应解析、状态栏、样式、设置与测试
+│   │   │   ├── kimi/           # 新旧响应解析、状态栏、样式、设置与测试
+│   │   │   └── minimax/        # M Plan 窗口百分比解析、状态栏、样式、设置与测试
 │   │   ├── storage/            # persistence 与 v2 migrations，含测试
 │   │   ├── ui/                 # 状态栏调度、渲染器与测试
 │   │   ├── dashboard/          # Webview 宿主与样式
-│   │   ├── webview/            # 前端 TS、GLM/Kimi 卡片
+│   │   ├── webview/            # 前端 TS、GLM/Kimi/MiniMax 卡片
 │   │   ├── commands/           # 清除历史
 │   │   └── test/mocks/vscode.ts
 │   ├── resources/              # 图标
@@ -99,7 +100,7 @@ npm run test:watch
 1. 用 VSCode 打开仓库根目录。
 2. 确保依赖已安装。首次调试可先执行 `npm run build`。
 3. 按 F5，选择「Run Extension」。`preLaunchTask` 会启动默认 `npm run watch` task。
-4. 在 Extension Development Host 中打开「AI 配额」，添加 GLM 或 Kimi 服务。
+4. 在 Extension Development Host 中打开「AI 配额」，添加 GLM、Kimi 或 MiniMax 服务。
 5. 使用测试 Key 时自行遵守凭证安全要求；自动化测试和文档示例不需要也不应包含真实 Key。
 
 排错：
@@ -107,14 +108,14 @@ npm run test:watch
 - 扩展未加载：检查 `out/extension.js` 是否存在，以及 `npm run compile` 是否通过。
 - 仪表盘空白或卡片未更新：确认 `media/dashboard.js` 已重建，并打开 Webview 开发者工具查看 Console。
 - 未注册服务卡片：检查 `src/webview/main.ts` 是否显式调用对应 `registerXxxCard()`。
-- API 401/403：检查对应服务的 API Key；Kimi 只接受 `sk-` 前缀 Code API Key。
+- API 401/403：检查对应服务的 API Key；Kimi 只接受 `sk-` 前缀 Code API Key；MiniMax 需使用 M Plan 订阅 Key 且与所选站点同区。
 - 状态栏显示不符合预期：检查 descriptor 的 `statusBarRenderer` 与服务实现。
 
 ## 架构要点
 
 ### ServiceDescriptor
 
-`src/services/registry.ts` 的默认注册表只有 `[glmDescriptor, kimiDescriptor]`。Descriptor 组织：
+`src/services/registry.ts` 的默认注册表为 `[glmDescriptor, kimiDescriptor, minimaxDescriptor]`。Descriptor 组织：
 
 - `provider`：配额 API 拉取与解析。
 - `settings`：服务设置表单元数据。
@@ -122,7 +123,7 @@ npm run test:watch
 - `statusBarRenderer`：可选状态栏定制。
 - `detailProvider` + `mergeDetailData`：可选详情懒加载，两者必须同时存在。
 
-卡片不属于 descriptor。`src/webview/cards/glm.ts` 和 `kimi.ts` 在 `src/webview/main.ts` 显式注册，由 `shared.ts` 按 `kind` 分发。
+卡片不属于 descriptor。`src/webview/cards/glm.ts`、`kimi.ts` 和 `minimax.ts` 在 `src/webview/main.ts` 显式注册，由 `shared.ts` 按 `kind` 分发。
 
 ### 激活与轮询
 
@@ -152,7 +153,7 @@ GLM 全局刷新通过 `src/services/glm/detailRanges.ts` 的 `mergeDetailRanges
 
 ```text
 src/webview/main.ts
-  ├─ cards/glm.ts / cards/kimi.ts
+  ├─ cards/glm.ts / cards/kimi.ts / cards/minimax.ts
   ├─ shared.ts / settings.ts / types.ts
   └─ esbuild IIFE（ES2020）
        ↓
@@ -178,7 +179,7 @@ npm run build
 
 设置面板采用数据指纹、编辑焦点与确认面板守卫，避免轮询重渲染冲掉输入或确认状态；已删除服务的前端卡片状态按当前 profiles 清理。未知 kind 只显示转义后的只读配置与删除入口，不渲染凭证或编辑表单。新增动态文本必须继续经过 HTML/Markdown 转义。
 
-Key 设置不再把明文发送到 Webview：`settings.keys[id]` 只有 `API_KEY_MASK` 或空串。保存消息中 `key` 的 `undefined`（含 mask、缺失或非 string）表示保留 Secret，空串表示删除，新字符串表示替换；`endpoint` 同样遵循 `undefined` 保留、空串删除、新值更新。前端只在 endpoint 控件实际渲染时提交该字段；GLM/Kimi 均渲染 CN/Global 下拉选择，历史自定义 endpoint 作为「当前自定义」保留。掩码只是 UI 标记，不是加密值，绝不能写入 Secret Storage。公开保存/新增命令拒绝非法 kind；保存目标 profile 已删除时返回失败，不写 Secret 或配置，也不触发刷新。
+Key 设置不再把明文发送到 Webview：`settings.keys[id]` 只有 `API_KEY_MASK` 或空串。保存消息中 `key` 的 `undefined`（含 mask、缺失或非 string）表示保留 Secret，空串表示删除，新字符串表示替换；`endpoint` 同样遵循 `undefined` 保留、空串删除、新值更新。前端只在 endpoint 控件实际渲染时提交该字段；GLM/Kimi/MiniMax 均渲染 CN/Global 下拉选择，历史自定义 endpoint 作为「当前自定义」保留。掩码只是 UI 标记，不是加密值，绝不能写入 Secret Storage。公开保存/新增命令拒绝非法 kind；保存目标 profile 已删除时返回失败，不写 Secret 或配置，也不触发刷新。
 
 全局设置由 `webview/compute.ts` 做空值、有限数字、范围和步长预检，Extension 再做三项全量范围校验，全部通过后才写 Settings。宿主将命令结果以 `saveGlobalResult` 回发，设置页按 `field` 显示字段错误、焦点和保存状态，不能静默填默认值或发生部分校验失败后才开始写入。
 
@@ -197,9 +198,9 @@ GLM 详情面板使用复合 ARIA：`aria-labelledby` 同时指向当前模型/�
 
 全局三项设置只写 Settings；旧 `globalState` 值通过一次性迁移搬入 Settings。`clearAllData()` 清除 profiles 对应 Secret 与全部 `globalState`，不会清除 VSCode Settings。历史读取与持久化合并会清洗损坏条目，保存前按当前 profiles 的 `activeIds` 排除已删除服务。
 
-网络请求只发往 GLM/Kimi API 以查询配额。Kimi 的 endpoint 可在服务设置中选择 `https://api.kimi.com` 或 `https://api.kimi.ai`，Provider 只接受这两个官方 HTTPS origin，`/coding/v1/usages` 与 `/coding/v1/me` 共用归一化结果；非法或非官方值回退 CN 默认站。GLM 可在设置中选择 `https://open.bigmodel.cn` 或 `https://api.z.ai`，历史自定义 endpoint 仍会保留；自定义 GLM 主机将接收对应 Bearer Key，只允许使用可信地址。
+网络请求只发往 GLM/Kimi/MiniMax API 以查询配额。Kimi 的 endpoint 可在服务设置中选择 `https://api.kimi.com` 或 `https://api.kimi.ai`，Provider 只接受这两个官方 HTTPS origin，`/coding/v1/usages` 与 `/coding/v1/me` 共用归一化结果；非法或非官方值回退 CN 默认站。GLM 可在设置中选择 `https://open.bigmodel.cn` 或 `https://api.z.ai`，历史自定义 endpoint 仍会保留；自定义 GLM 主机将接收对应 Bearer Key，只允许使用可信地址。MiniMax 的 endpoint 可在服务设置中选择 `https://api.minimax.cn` 或 `https://api.minimax.io`，Provider 只接受这两个官方 HTTPS origin（`GET /backend/account/token_plan/remains_percent`），非法或非官方值回退 CN 默认站。MiniMax 的重置卡与积分包余额虽然有账户域接口（社区对桌面端的逆向，官方文档未公开），但只接受桌面 OAuth 令牌或 Web Cookie，订阅 Key 调用返回 `2062`，因此不接入；套餐档位与续费时间在订阅 Key 可达的接口中未找到。
 
-`getJson`/`postJson` 对 2xx 非 JSON Content-Type 和缺失 Content-Type 抛出不含响应正文的安全错误，兼容 charset 与 `+json`。Provider 的 fetch/detail logger 为可选参数；GLM 订阅、模型、工具以及 Kimi 会员等级降级只记录安全 message，不记录 Key、请求头、`responseBody` 或个人资料。Kimi `/me` 失败不阻断 `/usages`，正常卡显示会员等级不可用提示。
+`getJson`/`postJson` 对 2xx 非 JSON Content-Type 和缺失 Content-Type 抛出不含响应正文的安全错误，兼容 charset 与 `+json`。Provider 的 fetch/detail logger 为可选参数；GLM 订阅、模型、工具以及 Kimi 会员等级降级只记录安全 message，不记录 Key、请求头、`responseBody` 或个人资料。Kimi `/me` 失败不阻断 `/usages`，正常卡显示会员等级不可用提示。MiniMax 只有单次请求、没有可降级路径；HTTP 200 但 `base_resp.status_code` 非 0 时显式抛错，不当作配额数据。
 
 没有遥测或开发者服务器。详细威胁模型、掩码和 stale 历史边界见 [SECURITY.md](SECURITY.md)。
 
@@ -233,6 +234,9 @@ npx vitest run src/storage/migrations.test.ts
 | `src/services/glm/detailRanges.test.ts` | 范围缓存与 detailStates 合并 |
 | `src/services/glm/time.test.ts` | Asia/Shanghai 峰谷时段与跨时区边界 |
 | `src/services/kimi/provider.test.ts` | CN/Global 共用 origin、空值与有效窗口回退、忽略旧 usage/limit_7d、扁平/嵌套 limits、resetTime、ratio 回退与冲突提示、可选月度、会员降级与安全日志 |
+| `src/services/minimax/provider.test.ts` | origin 白名单、百分比解析、status=3 跳过与空态、结构异常、status_code 分支、401/403/429 映射、不校验 Key 前缀与安全日志 |
+| `src/services/minimax/statusBar.test.ts` | 状态栏双窗口、倒计时格式、积分包只读说明与用尽提示 |
+| `src/webview/cards/minimax.test.ts` | MiniMax 卡片双窗口、空态、stale 提示与无等级徽章 |
 | `src/storage/persistence.test.ts` | 损坏历史恢复与条目清洗、保存/合并、语义、保留策略、activeIds 与 noKey/staleError 过滤 |
 | `src/storage/migrations.test.ts` | v2 清理、manual 保留、幂等与失败重试 |
 | `src/ui/statusbar.test.ts` | 状态栏项生命周期、改名命令、staleError 提示与转义 |
@@ -251,12 +255,12 @@ npx vitest run src/storage/migrations.test.ts
 - vitest 默认使用 Node 环境；`vscode` 模块 alias 到 `src/test/mocks/vscode.ts`。
 - `*.dom.test.ts` 通过文件级 `// @vitest-environment happy-dom` 使用真实 DOM，覆盖设置保存/删除确认和 GLM 详情重试/范围切换。
 - 解析、迁移和存储修改必须补充对应 fixture/单元测试。
-- 测试 fixture 不证明服务端对所有账号返回相同字段，尤其不能据此声称 Kimi 月度配额必现。
+- 测试 fixture 不证明服务端对所有账号返回相同字段，尤其不能据此声称 Kimi 月度配额必现或 MiniMax 国际站路径已实测。
 - DOM 测试与 Extension 并发测试不等同于完整屏幕阅读器或 F5 验证。真实 API、Secret Storage 实机行为和线上字段可用性不能由 fixture 推断。
 
 ## 添加新服务
 
-1. 在 `src/services/` 参考 GLM/Kimi 创建服务包，实现 Provider、类型、设置和样式。
+1. 在 `src/services/` 参考 GLM/Kimi/MiniMax 创建服务包，实现 Provider、类型、设置和样式。
 2. 可选实现 `StatusBarRenderer`；需要详情时同时实现 DetailProvider 与合并函数。
 3. 在 `index.ts` 组装 descriptor，并在 `services/registry.ts` 注册。
 4. 新建 `src/webview/cards/{kind}.ts`，在 `src/webview/main.ts` 显式注册。
@@ -277,28 +281,29 @@ npm install -g @vscode/vsce
 vsce package
 
 # 或指定输出文件
-vsce package --out ai-quota-dashboard-2.1.0.vsix
+vsce package --out ai-quota-dashboard-2.2.0.vsix
 ```
 
 安装：
 
 ```bash
-code --install-extension ai-quota-dashboard-2.1.0.vsix
+code --install-extension ai-quota-dashboard-2.2.0.vsix
 ```
 
-也可在 VSCode 扩展面板选择「从 VSIX 安装」。打包后应检查 VSIX 包含 `package.json`、`README.md`、`CHANGELOG.md`、`LICENSE.txt`、`out/extension.js`、`media/dashboard.js` 和资源图标，不包含 `src/`、测试、`node_modules`、TypeScript 配置或 sourcemap。可用 `vsce ls` 预览，用 `unzip -l <file>.vsix` 复核最终资产。
+也可在 VSCode 扩展面板选择「从 VSIX 安装」。打包后应检查 VSIX 包含 `package.json`、`README.md`、`CHANGELOG.md`、`LICENSE.txt`（仓库内为 `vscode/LICENSE`，由 vsce 打包时改名）、`out/extension.js`、`media/dashboard.js` 和资源图标，不包含 `src/`、测试、`node_modules`、TypeScript 配置或 sourcemap。可用 `vsce ls` 预览，用 `unzip -l <file>.vsix` 复核最终资产。
 
 ## 发布前人工冒烟
 
 以下实机路径不能由 vitest 或 fixture 替代；联调结果应与解析测试分开记录。仅使用可撤销的测试 Key，不在日志、截图或文档中记录真实 Key。
 
-- [ ] 按 F5 激活扩展，添加并删除 GLM/Kimi 服务，确认仪表盘与状态栏同步更新。
+- [ ] 按 F5 激活扩展，添加并删除 GLM/Kimi/MiniMax 服务，确认仪表盘与状态栏同步更新。
 - [ ] 验证 Key 三态：保留掩码后保存不更换 Secret，清空后删除 Secret，输入新值后替换 Secret。
 - [ ] 未配置 Key 时显示独立 `noKey` 配置卡，而非持续加载或伪造配额。
 - [ ] 正常刷新后更新配额、刷新时间与状态栏，刷新期间保留可见旧卡片并显示加载态。
 - [ ] 无旧数据时刷新失败显示主错误卡；有旧数据时保留旧配额、详情和原时间并显示 stale 提示，重试成功后恢复正常。
 - [ ] GLM 分别加载 day/week/month 详情，检查加载态、错误重试；全局刷新后确认其他已加载范围仍保留。
 - [ ] Kimi 分别验证 CN/Global 官方 origin；会员等级不可用时配额仍正常。仅在测试账号实际返回有效月度字段时核对月度槽，未返回时确认不伪造槽位，不要求月度能力必现。
+- [ ] MiniMax 分别验证 CN/Global 官方 origin 与订阅 Key；确认「无此限制」的窗口被跳过而非显示 0%，两窗口均无限制时显示可读空态，误填按量 Key 时给出引导提示。
 - [ ] 全局设置输入合法值可保存；空值、非数字、越界或步长不符时显示字段错误，且不发生部分写入。
 - [ ] 检查 VSIX 内容符合上述边界，并从 VSIX 安装后完成一次激活与基本刷新。
 - [ ] 如需验证「重置所有数据」，只在隔离的 Extension Development Host 中进行，不在日常工作实例执行。

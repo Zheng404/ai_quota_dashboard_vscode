@@ -120,6 +120,7 @@ interface ServiceHeaderOptions {
 function getServiceLabel(kind: string): string {
 	if (kind === 'glm') return 'GLM Coding Plan';
 	if (kind === 'kimi') return 'Kimi Membership';
+	if (kind === 'minimax') return 'MiniMax M Plan';
 	return kind;
 }
 

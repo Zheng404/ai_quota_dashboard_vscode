@@ -5,10 +5,12 @@ import { computeVisibleServices, pruneStatesByProfiles, shouldSkipPanelRerender 
 import { bindTabKeyboard, renderNoConfig, renderService, vscodeApi } from './shared';
 import { glmStates, registerGlmCard } from './cards/glm';
 import { registerKimiCard } from './cards/kimi';
+import { registerMinimaxCard } from './cards/minimax';
 import { bindAddService, bindGlobalEvents, bindServiceEvents, handleSaveGlobalResult, renderGlobalSettings, renderServiceListSettings } from './settings';
 
 registerGlmCard();
 registerKimiCard();
+registerMinimaxCard();
 bindTabKeyboard();
 
 let lastUpdateMessage: UpdateDataMessage | undefined;

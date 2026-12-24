@@ -141,6 +141,7 @@
   function getServiceLabel(kind) {
     if (kind === "glm") return "GLM Coding Plan";
     if (kind === "kimi") return "Kimi Membership";
+    if (kind === "minimax") return "MiniMax M Plan";
     return kind;
   }
   function renderServiceHeader(data, options) {
@@ -635,6 +636,21 @@
     });
   }
 
+  // src/services/minimax/constants.ts
+  var MINIMAX_CREDITS_NOTE = "\u989D\u5EA6\u7528\u5C3D\u540E\u7531\u79EF\u5206\u5305\u627F\u63A5\uFF1B\u79EF\u5206\u4F59\u989D\u4E0E\u91CD\u7F6E\u5361\u9700\u5728 MiniMax Code \u6216\u63A7\u5236\u53F0\u67E5\u770B";
+
+  // src/webview/cards/minimax.ts
+  function renderCreditsNote(data) {
+    const exhausted = (data.slots ?? []).some((slot) => slot.percent >= 100);
+    return '<p class="minimax-note' + (exhausted ? " is-exhausted" : "") + '">' + escapeHtml(MINIMAX_CREDITS_NOTE) + "</p>";
+  }
+  function registerMinimaxCard() {
+    registerServiceTemplate("minimax", function renderCard2(data) {
+      const id = escapeHtml(data.id);
+      return '<article class="service-card minimax-card" id="minimax-card-' + id + '" data-service-card="' + id + '" aria-labelledby="service-title-' + id + '">' + renderServiceHeader(data, { serviceLabel: "MiniMax M Plan" }) + renderStaleNotice(data) + renderQuotaSection(data) + renderCreditsNote(data) + "</article>";
+    });
+  }
+
   // src/webview/settings.ts
   var serviceSettingsMap = window.__AQD_SETTINGS_META__ ?? [];
   var globalSavePending = false;
@@ -838,6 +854,7 @@
   // src/webview/main.ts
   registerGlmCard();
   registerKimiCard();
+  registerMinimaxCard();
   bindTabKeyboard();
   var lastUpdateMessage;
   var servicesPanelHash = "";

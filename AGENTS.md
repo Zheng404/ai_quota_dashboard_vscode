@@ -1,17 +1,18 @@
 # ai_quota_dashboard_vscode
 
-> 2.0.0：仅 VSCode 扩展，仅支持 GLM Coding Plan 与 Kimi Membership 的手动 API Key。本文是面向 AI 助手和维护者的当前实现说明；修改代码前先以源码和测试为准。
+> 2.2.0：仅 VSCode 扩展，仅支持 GLM Coding Plan、Kimi Membership 与 MiniMax M Plan 的手动 API Key。本文是面向 AI 助手和维护者的当前实现说明；修改代码前先以源码和测试为准。
 
 ## 项目定位
 
-AI 配额用量仪表盘，不是行为追踪器。服务配置、Secret 与历史均留在本机；网络请求仅用于向用户配置的 GLM/Kimi 官方 API 查询配额，不包含遥测或向项目开发者上传数据。
+AI 配额用量仪表盘，不是行为追踪器。服务配置、Secret 与历史均留在本机；网络请求仅用于向用户配置的 GLM/Kimi/MiniMax 官方 API 查询配额，不包含遥测或向项目开发者上传数据。
 
 | 服务 | 目录 | 认证 | 当前能力 |
 |------|------|------|----------|
 | GLM Coding Plan | `vscode/src/services/glm/` | 手动 Coding Plan API Key（Bearer） | CREDIT_LIMIT/TOKENS_LIMIT/TIME_LIMIT 配额、订阅摘要、模型/工具详情、credit-usage 优先回落、逐张重置卡/加油包、峰谷提示、范围懒加载、CN/Global endpoint 下拉选择 |
 | Kimi Membership | `vscode/src/services/kimi/` | 手动 Code API Key（`sk-`） | 会员等级徽章、5h、官网口径月度总使用量（含 Kimi/Code 构成）、Extra Usage/加油包余额与月度限额 |
+| MiniMax M Plan | `vscode/src/services/minimax/` | 手动 M Plan 订阅 Key（Bearer） | 5 小时窗口与周窗口已用百分比、窗口重置时间、`status=3` 无此限制窗口跳过、CN/Global endpoint 下拉选择 |
 
-`ServiceProfile` 不再有 `dataSource`。运行时不存在浏览器端、独立数据接收服务或其他认证来源。GLM type/credit 探测缓存按 origin + Authorization 哈希区分，`resetData`、移除服务和配置变更会同步清理 GLM 运行时缓存与 Kimi 会员缓存。
+`ServiceProfile` 不再有 `dataSource`。运行时不存在浏览器端、独立数据接收服务或其他认证来源。GLM type/credit 探测缓存按 origin + Authorization 哈希区分，`resetData`、移除服务和配置变更会同步清理 GLM 运行时缓存与 Kimi 会员缓存。GLM 可选组织上下文 `aiQuotaDashboard.glmOrganizationId` / `glmProjectId` 仅在两者都填写时附加 `Bigmodel-Organization` / `Bigmodel-Project` 请求头，缺一不附加，避免半套组织头导致空 data。MiniMax 为单接口且无进程内缓存，`resetData`、移除服务与配置变更无需额外清理。
 
 ## 目录与技术栈
 
@@ -32,7 +33,7 @@ ai_quota_dashboard_vscode/
 │   │   │   ├── afk.ts          # AFK 检测
 │   │   │   └── format.ts       # 数字格式化
 │   │   ├── services/
-│   │   │   ├── registry.ts     # 默认注册表仅 [glmDescriptor, kimiDescriptor]
+│   │   │   ├── registry.ts     # 默认注册表 [glmDescriptor, kimiDescriptor, minimaxDescriptor]
 │   │   │   ├── types.ts        # ProviderLogger、QuotaProvider、DetailProvider、endpoint 元数据
 │   │   │   ├── glm/
 │   │   │   │   ├── provider.ts # 配额 type=1 回退、订阅、附加权益、credit-usage fallback、DetailProvider
@@ -40,13 +41,18 @@ ai_quota_dashboard_vscode/
 │   │   │   │   ├── time.ts      # 高峰/非高峰计费时段（Asia/Shanghai）
 │   │   │   │   ├── types.ts / constants.ts
 │   │   │   │   ├── statusBar.ts / styles.ts / settings.ts / index.ts
-│   │   │   │   └── provider.test.ts / detailRanges.test.ts
-│   │   │   └── kimi/
+│   │   │   │   └── provider.test.ts / detailRanges.test.ts / time.test.ts
+│   │   │   ├── kimi/
 │   │   │       ├── provider.ts # Code API、新旧响应兼容、可选月度槽、booster_wallet 解析
 │   │   │       ├── format.ts   # Extra Usage/加油包金额格式化
 │   │   │       ├── types.ts / constants.ts
 │   │   │       ├── statusBar.ts / styles.ts / settings.ts / index.ts
 │   │   │       └── provider.test.ts
+│   │   │   └── minimax/
+│   │   │       ├── provider.ts # M Plan remains_percent、general 池、status=3 跳过、origin 白名单
+│   │   │       ├── types.ts / constants.ts
+│   │   │       ├── statusBar.ts / styles.ts / settings.ts / index.ts
+│   │   │       └── provider.test.ts / statusBar.test.ts
 │   │   ├── storage/
 │   │   │   ├── persistence.ts  # 历史保存、合并、30 天清理、全量重置
 │   │   │   ├── migrations.ts   # 2.0 一次性清理
@@ -58,11 +64,12 @@ ai_quota_dashboard_vscode/
 │   │   │   ├── webviewView.ts  # Webview 宿主、CSP、nonce、bundle 外链、消息路由
 │   │   │   └── styles.ts       # 通用样式 + 注册表服务样式聚合
 │   │   ├── webview/
-│   │   │   ├── main.ts         # 注册 GLM/Kimi 卡片、消息循环、视图调度
+│   │   │   ├── main.ts         # 注册 GLM/Kimi/MiniMax 卡片、消息循环、视图调度
 │   │   │   ├── shared.ts       # 卡片注册表、renderService、共享渲染工具
+│   │   │   ├── compute.ts      # 纯数据计算：可见服务/骨架、全局校验规则、重渲染守卫、状态清理
 │   │   │   ├── settings.ts     # 数据驱动的服务/全局设置页
 │   │   │   ├── types.ts        # 前后端消息契约
-│   │   │   └── cards/          # glm.ts、kimi.ts
+│   │   │   └── cards/          # glm.ts、kimi.ts、minimax.ts
 │   │   ├── commands/index.ts   # clearHistory
 │   │   └── test/mocks/vscode.ts
 │   ├── resources/              # 扩展图标
@@ -96,7 +103,7 @@ ai_quota_dashboard_vscode/
 
 ```typescript
 interface ServiceDescriptor {
-  kind: ServiceId;                 // 内置仅 'glm' | 'kimi'
+  kind: ServiceId;                 // 内置仅 'glm' | 'kimi' | 'minimax'
   displayName: string;
   defaultName: string;
   badgeLabel: string;
@@ -113,7 +120,7 @@ interface ServiceDescriptor {
 默认注册表只有：
 
 ```typescript
-const _defaultRegistry = createRegistry([glmDescriptor, kimiDescriptor]);
+const _defaultRegistry = createRegistry([glmDescriptor, kimiDescriptor, minimaxDescriptor]);
 ```
 
 `kind` 在类型层仍是普通字符串，运行时通过注册表校验。新增服务不能只添加 Provider：还需完成卡片注册、descriptor 和 registry 注册，详见「AI 使用指引」。
@@ -128,19 +135,24 @@ interface ServiceProfile {
   endpoint?: string;
 }
 
+/** 配额/历史数值单位；用于区分 GLM 积分、Token、百分比与调用次数。 */
+type UsageUnit = 'tokens' | 'credits' | 'percent' | 'calls';
+
 interface QuotaSlot {
   label: string;
   percent: number;       // 0–100
   used?: number;
   limit?: number;
   resetsAt?: number;     // 毫秒时间戳
+  unit?: UsageUnit;      // 数值单位；缺省时按旧 tokens/percent 兼容展示
+  breakdown?: { label: string; percent: number }[]; // 同一总额度下的构成说明，如 Kimi 月度总额中的 Code 分项
 }
 
 interface UsagePoint {
   at: number;
   tokens?: number;
   calls?: number;
-  kind?: 'percent' | 'tokens'; // 主槽数值语义；旧点可缺失
+  kind?: UsageUnit;      // 主槽数值语义；存量旧点可缺失，读取时容忍、不回写迁移
 }
 
 interface ServiceData {
@@ -153,6 +165,7 @@ interface ServiceData {
   err?: string;          // 无可保留旧数据时的主错误
   noKey?: boolean;       // 独立未配置态；不缓存、不写历史、不预警
   staleError?: string;   // 保留旧快照时的刷新错误；updatedAt 不更新
+  emptyReason?: string;  // 成功但无可用配额窗口时的用户可读原因；不当作错误卡
 }
 
 interface ProviderLogger {
@@ -169,9 +182,9 @@ interface DetailProvider {
 }
 ```
 
-`isFreshServiceData()` 统一排除 `err`、`noKey` 与 `staleError`，历史保存和配额预警都必须使用该判定。`API_KEY_MASK = '••••••••'` 仅是设置页的显示标记，不是凭证或加密结果。
+`isFreshServiceData()` 统一排除 `err`、`noKey` 与 `staleError`，历史保存和配额预警都必须使用该判定；`emptyReason` 不排除，但空槽位数据仍会被历史与预警的 `slots.length === 0` 检查跳过。`API_KEY_MASK = '••••••••'` 仅是设置页的显示标记，不是凭证或加密结果。
 
-GLM 的 `GlmServiceData` 额外包含 `level`、`nextRenewTime`、当日 `modelUsage`/`toolUsage`、`modelUsageByRange`/`toolUsageByRange`、`peakHintEligible`，以及 `detailStates?: Partial<Record<TimeRange, { status: 'loading' | 'ok' | 'error'; message?: string }>>`（`TimeRange = 'day' | 'week' | 'month'`）。`peakHintEligible` 仅在中国站且存在积分槽时设为 `true`，Token/Global 不显示积分峰谷口径。Kimi 的 `KimiServiceData` 额外包含可选 `level`，仅来自 `/coding/v1/me` 的 `user_level_name`，用于卡片头部会员徽章；不包含其他个人资料。
+GLM 的 `GlmServiceData` 额外包含 `level`、`nextRenewTime`、`subscription`（订阅摘要）、`extras`（附加权益：重置卡/加油包）、`mcpUsageDetails`（TIME_LIMIT.usageDetails 的 MCP 分项）、当日 `modelUsage`/`toolUsage`、`modelUsageByRange`/`toolUsageByRange`、`peakHintEligible`，以及 `detailStates?: Partial<Record<TimeRange, { status: 'loading' | 'ok' | 'error'; message?: string }>>`（`TimeRange = 'day' | 'week' | 'month'`）。`peakHintEligible` 仅在中国站且存在积分槽时设为 `true`，Token/Global 不显示积分峰谷口径。Kimi 的 `KimiServiceData` 额外包含可选 `level`，仅来自 `/coding/v1/me` 的 `user_level_name`，用于卡片头部会员徽章；不包含其他个人资料。MiniMax 的 `MinimaxServiceData` 是 `ServiceData` 的别名：官方接口只返回窗口百分比与重置时间，没有套餐等级、订阅摘要或加油包余额，因此不扩展额外字段。
 
 ## 激活、轮询与刷新
 
@@ -252,16 +265,16 @@ pullAll()
 | `key` | 保留原 Secret | 删除 Secret | 替换 Secret |
 | `endpoint` | 保留原 profile endpoint | 删除 endpoint，使用默认值 | 更新 endpoint |
 
-`getCurrentSettings()` 只在 Extension 内读取 Secret，并向 Webview 回传 `API_KEY_MASK` 或空串，不明文发送 Key。`saveService` 将缺失、非 string 和 `API_KEY_MASK` 都映射为 `undefined`，掩码绝不能写入 Secret Storage。Webview 只有实际渲染 endpoint 控件时才提交该字段；GLM/Kimi 当前均为 `endpointEditable: true`，通过 CN/Global 下拉选择官方 origin，历史自定义 endpoint 作为「当前自定义」保留。
+`getCurrentSettings()` 只在 Extension 内读取 Secret，并向 Webview 回传 `API_KEY_MASK` 或空串，不明文发送 Key。`saveService` 将缺失、非 string 和 `API_KEY_MASK` 都映射为 `undefined`，掩码绝不能写入 Secret Storage。Webview 只有实际渲染 endpoint 控件时才提交该字段；GLM/Kimi/MiniMax 当前均为 `endpointEditable: true`，通过 CN/Global 下拉选择官方 origin，历史自定义 endpoint 作为「当前自定义」保留。
 
 `saveGlobal` 在 Extension 内先验证 `refreshInterval`/`warnThreshold`/`afkThreshold` 三项均为有限数字且范围合法，**全部通过后才写 Settings**；失败返回 `{ ok:false, field?, message? }`，成功返回 `{ ok:true }`，宿主通过 `saveGlobalResult` 回发。Webview 另做空值、范围与步长预检和字段级反馈，但不替代后端校验。
 
-历史最多保留 30 天。`loadHistory()` 将损坏存储按空历史恢复，持久化历史读取与合并会过滤非数组值和 `at` 非有限数字的条目。`saveHistory()` 先按当前 profiles 的 `activeIds` 排除已删除服务，其内部及两个调用方过滤点都通过 `isFreshServiceData()` 跳过 `err`、`noKey`、`staleError` 或无槽位数据；stale 快照即使仍带旧 slots 也绝不是新历史样本。主槽有 `used` 时标记为 `tokens`，否则记录百分比并标记 `percent`。`attachHistory()` 合并 API 与本地历史时按**本地日期**去重。`clearHistory()` 只清历史；`clearAllData()` 删除当前 profile 的 Secret 和全部 `globalState`，但不会清除 VSCode Settings。
+历史最多保留 30 天。`loadHistory()` 将损坏存储按空历史恢复，持久化历史读取与合并会过滤非数组值和 `at` 非有限数字的条目。`saveHistory()` 先按当前 profiles 的 `activeIds` 排除已删除服务，其内部及两个调用方过滤点都通过 `isFreshServiceData()` 跳过 `err`、`noKey`、`staleError` 或无槽位数据；stale 快照即使仍带旧 slots 也绝不是新历史样本。历史点语义优先取主槽 `unit`（如 GLM 积分槽记为 `credits`，不再落入 Token 语义），仅在主槽未提供 `unit` 时回退旧规则：有 `used` 记 `tokens`，否则记录百分比并记 `percent`；值或语义与上一点不同才追加新点。`attachHistory()` 合并 API 与本地历史时按**本地日期**去重。`clearHistory()` 只清历史；`clearAllData()` 删除当前 profile 的 Secret 和全部 `globalState`，但不会清除 VSCode Settings。
 
 ## Webview 构建与通信
 
 ```text
-src/webview/main.ts + cards/glm.ts + cards/kimi.ts
+src/webview/main.ts + cards/glm.ts + cards/kimi.ts + cards/minimax.ts
                   │ esbuild（IIFE、ES2020、sourcemap、不 minify）
                   ▼
            media/dashboard.js
@@ -301,7 +314,7 @@ Webview → Extension：
 
 ## 状态栏
 
-每个服务对应独立 `StatusBarItem`，由服务的 `StatusBarRenderer` 筛选槽位和构建 tooltip。GLM 状态栏排除 MCP 槽，Kimi 使用全部可用槽。颜色按使用率分为 success/warning/danger；`staleError` 时保留正常配额并提示当前显示上次成功数据及刷新失败原因，动态 tooltip 文本必须经 `escapeMarkdown()`。
+每个服务对应独立 `StatusBarItem`，由服务的 `StatusBarRenderer` 筛选槽位和构建 tooltip。GLM 状态栏排除 MCP 槽，Kimi 状态栏只取 5h 与本月总使用量核心窗口（`coreStatusSlots`），MiniMax 取两个窗口。颜色按使用率分为 success/warning/danger；`staleError` 时保留正常配额并提示当前显示上次成功数据及刷新失败原因，动态 tooltip 文本必须经 `escapeMarkdown()`。
 
 ## 服务解析契约
 
@@ -358,7 +371,30 @@ origin = https://api.kimi.com（CN，默认）或 https://api.kimi.ai（Global�
 
 `used_ratio` 契约固定为 0–1，接受有限数字或数字字符串，乘 100 后 clamp；不猜测 0–100 双量纲。重置时间兼容 `reset_time/resetTime/resetAt/reset_at`，非法时间只省略重置时间，不丢弃有效比例。Kimi 当前取消周限额：旧 `usage` 与 `limit_7d` 不再用于展示，只保留 5h 与月度总使用量；旧 `limits[]` 与 `usages.limit_5h` 按旧字段主选、比例回退。若旧计数与 ratio 在同一重置周期差异明显，只生成 tooltip 弱提示，不改变显示口径。
 
-槽位按可用的 5h、本月总使用量排列。`limit_month_code` 合并为月度总额卡的 Kimi/Code 构成说明；若 Code 缺失或非法，只省略构成明细。GLM/Kimi 侧边栏、状态栏和 tooltip 的使用率统一保留两位小数。状态栏仅显示百分比，不带 `5h` / `月` 标签；保留 5h、本月总使用量核心窗口，不再展示本周。**月度完全取决于 `limit_month_total` 是否存在且有效；缺失时不展示，不伪造 0%，也不能假设所有账号都有月度。** 全部窗口均缺失或无效才抛结构异常。测试 fixture 只证明解析兼容性，不证明线上字段对所有账号必现。
+槽位按可用的 5h、本月总使用量排列。`limit_month_code` 合并为月度总额卡的 Kimi/Code 构成说明；若 Code 缺失或非法，只省略构成明细。GLM/Kimi/MiniMax 侧边栏、状态栏和 tooltip 的使用率统一保留两位小数。状态栏仅显示百分比，不带 `5h` / `月` 标签；保留 5h、本月总使用量核心窗口，不再展示本周。**月度完全取决于 `limit_month_total` 是否存在且有效；缺失时不展示，不伪造 0%，也不能假设所有账号都有月度。** 全部窗口均缺失或无效才抛结构异常。测试 fixture 只证明解析兼容性，不证明线上字段对所有账号必现。
+
+### MiniMax M Plan
+
+唯一凭证路径：用户手动填写的 M Plan 订阅 Key（Bearer）。**不做前缀校验**（官方未承诺固定前缀），空白凭证由 Extension 的 `noKey` 路径处理，Provider 内另有空值防御。
+
+```text
+GET {origin}/backend/account/token_plan/remains_percent
+Authorization: Bearer {API_KEY}
+origin = https://api.minimax.cn（CN，默认）或 https://api.minimax.io（Global）
+```
+
+单接口单次请求，无 DetailProvider、无进程内缓存。`resolveMinimaxApiBase()` 仅接受上述官方 HTTPS origin；路径被忽略，非官方 origin、HTTP、非默认端口与非法 URL 一律回退 CN 默认站，绝不把 Key 发往自定义第三方主机。
+
+- 语义锚点：`current_interval_used_percent` / `current_weekly_used_percent` 是**已用**百分比（形如 `"8%"` 的字符串，也接受纯数字），clamp 到 0–100。社区旧接口（`/v1/token_plan/remains`、`/v1/api/openplatform/coding_plan/remains`）的 `remaining_percent` / `usage_count` 是**剩余**语义，本实现**不兼容**，避免把已用显示成剩余。
+- 只取 `model_remains[]` 中 `model_name === 'general'` 的额度池；缺失、空数组或无 general 按结构异常抛错。
+- `*_status === 3`（无此限制，如 Scale 档没有 5 小时窗口）跳过该槽，不伪造 0%；`=== 2`（已用尽）保留槽位且不改写接口百分比。
+- `end_time` / `weekly_end_time` 已是 Unix 毫秒；小于 `1e12` 视为秒级时间戳统一换算，非法或缺失只省略 `resetsAt`。
+- 槽位固定 `unit: 'percent'`，不填 `used`/`limit`（接口不提供绝对值）。两窗口均被跳过时返回空槽位与 `emptyReason`；若存在百分比非法的窗口则按结构异常报错，不伪装成空态。
+- HTTP 200 也可能携带业务错误：`base_resp.status_code` 非 `0` 必须抛错（`1016` Key 无效、`1003` 无权限或站点不匹配、其他只透出数值）。HTTP 401/403 映射为凭证与区域引导，429 明确是速率限制而非额度用尽。错误消息不含 Key、请求头、`responseBody` 与 `status_msg`。
+- 附加权益边界（**证据分层**：重置卡与积分包的接口来自社区对 MiniMax Code 桌面端的逆向，**官方文档从未提及重置卡**，不可当作稳定契约）：MiniMax 存在重置卡（社区样本显示为活动发放的凭证）与积分包（1 年有效、承接套餐外超额用量，官方 FAQ 已确认）；其账户域接口（`/backend/account/reset_card/list`、`/backend/account/token_plan_credit`、`/matrix/api/v1/commerce/get_membership_info`）**只接受 MiniMax Code 桌面 OAuth 令牌或 Web Cookie**，订阅 Key 调用返回 `2062`（社区多实现实测），因此**不接入**。官方文档全量索引中也没有积分包查询接口。套餐档位与续费时间在订阅 Key 可达的接口中未找到。已实现的 `remains_percent` 是唯一有官方文档背书的接口，已表达 M Plan 通过 API 可查到的全部额度状态。
+- 已知风险：该接口在 2026-11 前后曾出现「对任意账户只回空 success」的不稳定期，后续恢复并已被官方文档正式收录；响应结构异常时按错误提示处理，不静默展示空卡。
+- 附加权益只读提示：卡片底部与状态栏 tooltip 常驻一行「额度用尽后由积分包承接；积分余额与重置卡需在 MiniMax Code 或控制台查看」；任一窗口 `percent >= 100` 时该行改用醒目色，tooltip 追加「当前窗口额度已用尽」。纯静态文案，不发任何额外请求。
+- 套餐档位：**订阅 Key 可达的全部接口**（`remains_percent`、`/v1/token_plan/remains`、`/v1/api/openplatform/coding_plan/remains`、兼容推理端点）响应均无 `plan_name`/`tier`/`level` 字段，**取不到档位名**；官方 CLI issue #312 正是在请求官方补上该字段。档位与续期时间实际由账户域接口 `POST /matrix/api/v1/commerce/get_membership_info` → `data.token_plan_tier`（如 `"Go"`）与 `data.token_plan_expires_at` 提供，但只认桌面 OAuth 令牌或 Web Cookie（国际站该接口 404），**不接入**。间接推断也只够区分 Go 与非 Go（官方档位模型覆盖中仅 Go 缺视频模型与 H3 Image Highspeed，Explore/Build/Scale 覆盖相同），且需实调推理接口消耗请求，**不做**。因此 MiniMax 卡片不展示套餐档位。
 
 ## 运行、测试与 CI
 
@@ -397,6 +433,8 @@ npx vitest run src/services/kimi/provider.test.ts
 | `src/services/glm/detailRanges.test.ts` | 详情范围及 detailStates 保留、新值优先 |
 | `src/services/glm/time.test.ts` | Asia/Shanghai 峰谷时段与跨时区边界 |
 | `src/services/kimi/provider.test.ts` | 凭证路由、CN/Global 共用 origin、空值与有效窗口回退、新旧窗口、嵌套/resetTime、ratio 回退、可选月度、会员降级与安全日志 |
+| `src/services/minimax/provider.test.ts` | origin 白名单、百分比解析、status=3 跳过与空态、结构异常、status_code 分支、401/403/429 映射、不校验 Key 前缀、安全日志 |
+| `src/webview/cards/minimax.test.ts` | MiniMax 卡片双窗口、空态、stale 提示与无等级徽章 |
 | `src/storage/persistence.test.ts` | 损坏历史恢复与条目清洗、读写/合并、语义、本地日期、activeIds 与 noKey/staleError 过滤 |
 | `src/storage/migrations.test.ts` | v2 保留/清理、幂等、失败重试、孤儿历史 |
 | `src/ui/statusbar.test.ts` | 状态栏项更新/删除、改名命令、dispose、staleError 提示与转义 |
@@ -419,7 +457,7 @@ CI（`.github/workflows/ci.yml`）只有 `vscode` job：Node 20、`npm ci`、lin
 
 1. 当前是 VSCode Extension（WebviewViewProvider 侧边栏），不是多平台项目。
 2. 配额仪表盘不追踪用户行为；不得加入遥测或向项目开发者上传配置、Key、历史。
-3. 新服务遵循 ServiceDescriptor 模式，内置 registry 当前只有 GLM/Kimi。
+3. 新服务遵循 ServiceDescriptor 模式，内置 registry 当前为 GLM/Kimi/MiniMax。
 4. 轮询与活动监听必须轻量，避免影响编辑器性能。
 5. 不索取真实 API Key，不用真实账号联调来替代 fixture。
 6. 修改 Kimi 解析时保持旧窗口主选、新 ratio 回退、月度可选和槽位顺序；不得把可选月度写成账号必有能力。
@@ -429,6 +467,7 @@ CI（`.github/workflows/ci.yml`）只有 `vscode` job：Node 20、`npm ci`、lin
 10. 修改轮询时保留 noKey 独立态和 stale-while-error 边界：stale 不改 `updatedAt`、不写历史、不预警；配额与 GLM 详情回写均使用最新快照，已删除服务的 late detail 必须丢弃，并保持范围请求去重。
 11. 修改 HTTP/Provider 降级时保持安全错误与 logger 边界，不把响应正文、凭证或个人资料写入日志；Kimi usages/me 必须共用官方 CN/Global origin。
 12. 修改 Release 时不得绕过 lint、Webview 类型检查、测试、build 和 package 的阻断门禁。
+13. 修改 MiniMax 解析时保持「只认 `used_percent` 已用语义、不兼容剩余语义接口」与官方 origin 白名单；不得引入 `100-x` 反转，也不得把 Key 发往非官方主机。
 
 ### 常见任务
 

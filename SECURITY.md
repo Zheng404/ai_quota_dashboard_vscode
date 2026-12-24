@@ -4,8 +4,8 @@
 
 AI Quota Dashboard 2.0.0 起是仅 VSCode 的本地配额查看器：
 
-- 用户手动添加 GLM/Kimi 服务并提供 API Key。
-- 扩展在 Extension Host 内读取对应 Key，向 GLM/Kimi 官方 API 查询配额。
+- 用户手动添加 GLM/Kimi/MiniMax 服务并提供 API Key。
+- 扩展在 Extension Host 内读取对应 Key，向 GLM/Kimi/MiniMax 官方 API 查询配额。
 - 服务配置、Secret 和历史保存在本机 VSCode 存储中。
 - 不包含遥测、广告、崩溃上报或项目开发者服务器。
 - 不在本机开启 HTTP 监听，也不需要其他组件提供数据。
@@ -16,7 +16,7 @@ AI Quota Dashboard 2.0.0 起是仅 VSCode 的本地配额查看器：
 
 | 数据 | 存储位置 | 说明 |
 |------|----------|------|
-| GLM/Kimi API Key | VSCode Secret Storage：`apiKeys.{serviceId}` | 每个服务实例独立存储 |
+| GLM/Kimi/MiniMax API Key | VSCode Secret Storage：`apiKeys.{serviceId}` | 每个服务实例独立存储 |
 | 服务列表 | `globalState`：`services` | id、kind、displayName、可选 endpoint，不含 Key |
 | 历史用量 | `globalState`：`aiQuotaDashboard.history` | 最多保留 30 天 |
 | 刷新/预警/AFK 设置 | VSCode Settings：`aiQuotaDashboard.*` | 唯一可信源 |
@@ -38,7 +38,7 @@ Secret Storage 由 VSCode 管理，并在平台支持时使用操作系统密钥
 | 明确清空为空字符串 | 删除原 Secret，卡片进入独立未配置态 |
 | 输入其他新字符串 | 替换原 Secret |
 
-endpoint 也采用 `undefined` 保留、空串删除、新值更新的三态。只有实际渲染 endpoint 控件时才提交该字段；GLM/Kimi 均渲染 CN/Global 下拉选择，历史自定义 endpoint 作为「当前自定义」保留，不会因保存名称或 Key 被意外清除。
+endpoint 也采用 `undefined` 保留、空串删除、新值更新的三态。只有实际渲染 endpoint 控件时才提交该字段；GLM/Kimi/MiniMax 均渲染 CN/Global 下拉选择，历史自定义 endpoint 作为「当前自定义」保留，不会因保存名称或 Key 被意外清除。
 
 ## 网络边界
 
@@ -50,10 +50,14 @@ endpoint 也采用 `undefined` 保留、空串删除、新值更新的三态。�
 | GLM Global | `https://api.z.ai` 下对应的 GLM API 端点 | `Authorization: Bearer {API_KEY}` |
 | Kimi CN（默认） | `https://api.kimi.com/coding/v1/usages` 与 `/coding/v1/me` | `Authorization: Bearer {API_KEY}` |
 | Kimi Global | `https://api.kimi.ai/coding/v1/usages` 与 `/coding/v1/me` | `Authorization: Bearer {API_KEY}` |
+| MiniMax CN（默认） | `https://api.minimax.cn/backend/account/token_plan/remains_percent` | `Authorization: Bearer {API_KEY}` |
+| MiniMax Global | `https://api.minimax.io/backend/account/token_plan/remains_percent` | `Authorization: Bearer {API_KEY}` |
 
 Kimi 非 `sk-` 凭证会在请求前被拒绝。Kimi endpoint 可在设置中编辑，但 Provider 只接受上述两个官方 HTTPS origin；路径会被忽略，HTTP、非官方主机、非默认端口、形似官方的其它主机或非法 URL 都回退 CN 默认站。usages 与 me 始终使用同一归一化 origin，不能分别指向不同站点。
 
-GLM 设置提供上述 CN/Global 选项，并保留历史自定义 endpoint；如使用自定义主机，Key 会随请求发送到该主机，因此只允许配置可信地址。Kimi 的官方 origin 白名单不适用于 GLM。GLM 可选组织/项目 ID 仅在两者均填写时附加 `Bigmodel-Organization` 与 `Bigmodel-Project` 请求头，不写入 Webview。
+MiniMax 不做 Key 前缀校验（官方未承诺固定前缀），空白凭证由 `noKey` 路径处理；endpoint 只接受上述两个官方 HTTPS origin，路径会被忽略，HTTP、非官方主机、非默认端口或非法 URL 都回退 CN 默认站，不会把订阅 Key 发往第三方主机。MiniMax 的重置卡与积分包余额只在其控制台与桌面端可见：对应账户域接口（社区实测，官方文档未公开）仅接受桌面 OAuth 令牌或 Web Cookie，订阅 Key 调用返回 `2062`，因此扩展不请求这些接口，也不读取任何登录态凭证。
+
+GLM 设置提供上述 CN/Global 选项，并保留历史自定义 endpoint；如使用自定义主机，Key 会随请求发送到该主机，因此只允许配置可信地址。Kimi 与 MiniMax 的官方 origin 白名单不适用于 GLM。GLM 可选组织/项目 ID 仅在两者均填写时附加 `Bigmodel-Organization` 与 `Bigmodel-Project` 请求头，不写入 Webview。
 
 HTTP 客户端提供：
 
@@ -71,7 +75,7 @@ HTTP 客户端提供：
 
 `QuotaProvider.fetch()` 与 `DetailProvider.fetchDetail()` 接受可选 `ProviderLogger`，Extension 统一传入 OutputChannel logger。GLM 订阅、模型、工具用量和 Kimi `/me` 的可降级失败会记录安全错误 message，便于发现静默降级。
 
-Provider 降级日志不得包含完整 API Key、Authorization 或其他请求头、`responseBody`、Kimi `/me` 原始响应或个人资料。Kimi 只从 `/me` 提取可选 `user_level_name` 作为会员徽章，失败原因进入安全日志；不会把原始个人资料响应转发到 Webview。新增 Provider、错误处理或日志时不得扩大这一边界。
+Provider 降级日志不得包含完整 API Key、Authorization 或其他请求头、`responseBody`、Kimi `/me` 原始响应或个人资料。Kimi 只从 `/me` 提取可选 `user_level_name` 作为会员徽章，失败原因进入安全日志；不会把原始个人资料响应转发到 Webview。MiniMax 没有可降级请求，其错误提示只透出 `base_resp.status_code` 数值，不回显 `status_msg`、响应正文或凭证。新增 Provider、错误处理或日志时不得扩大这一边界。
 
 ## Webview 与渲染安全
 
@@ -115,11 +119,14 @@ Provider 降级日志不得包含完整 API Key、Authorization 或其他请求�
 |------|----------|
 | 查询 GLM 配额 | API Key → GLM API；响应解析 → 内存、Webview/状态栏，必要历史 → `globalState` |
 | 查询 Kimi 配额与等级 | Code API Key → 同一官方 origin 的 usages/me；配额及可选等级 → 内存、Webview/状态栏，必要历史 → `globalState` |
+| 查询 MiniMax 配额 | 订阅 Key → 官方 origin 的 remains_percent；窗口已用百分比与重置时间 → 内存、Webview/状态栏，必要历史 → `globalState` |
 | 自动轮询 | 与手动刷新相同；AFK 时跳过 |
 | 历史展示 | 本地 `globalState` → Webview；stale/noKey 不产生新点 |
 | 设置编辑 | Secret 仅在 Extension 内读取；Webview 只接收 mask/空串、profile 与 Settings，保存后按三态写回本地存储 |
 
 Kimi `/me` 请求失败或等级为空时显示「会员等级暂不可用，配额不受影响」，不影响 usages。月度槽只解析接口实际返回的有效可选字段，缺失时不生成月度数据；解析 fixture 不构成对线上账号字段的保证。
+
+MiniMax 只解析接口返回的窗口已用百分比，不生成绝对用量；接口标记「无此限制」（`status=3`）的窗口跳过槽位，不伪造 0%。
 
 ### 数据保留与删除
 

@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 新增 (Added)
+
+- **MiniMax M Plan 支持**：新增内置服务 `minimax`，通过官方公开接口 `GET {api.minimax.cn|api.minimax.io}/backend/account/token_plan/remains_percent` 查询 5 小时窗口与周窗口的已用百分比与重置时间。
+- **MiniMax 站点选择与凭证边界**：设置页提供 CN/Global 下拉，仅接受官方 HTTPS origin，其他 origin 一律回退国内默认站；不做 Key 前缀校验，误填由 `base_resp.status_code`（1016/1003）与 HTTP 401/403 给出引导。
+- **MiniMax 状态与空态**：`status=3`（无此限制）的窗口跳过槽位而非显示 0%；两窗口均无限制时返回可读空态；百分比字段非法时按结构异常报错，不伪造 0%。
+- **MiniMax 语义边界**：只认 `used_percent` 已用语义，不兼容社区旧接口的剩余语义（`remaining_percent` / `usage_count`），避免把已用显示成剩余。
+- **MiniMax 附加权益只读提示**：卡片底部与状态栏 tooltip 常驻一行说明「额度用尽后由积分包承接；积分余额与重置卡需在 MiniMax Code 或控制台查看」，窗口用尽时改用醒目色。纯静态文案，不请求账户域接口。
+
 ## [2.1.0] - 2026-12-24
 
 ### 新增 (Added)

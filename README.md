@@ -1,6 +1,6 @@
 # AI Quota Dashboard
 
-> 仅面向 VSCode 的 AI Coding Plan 配额用量仪表盘。通过手动配置的 API Key，追踪 GLM Coding Plan 与 Kimi Membership 的配额消耗。
+> 仅面向 VSCode 的 AI Coding Plan 配额用量仪表盘。通过手动配置的 API Key，追踪 GLM Coding Plan、Kimi Membership 与 MiniMax M Plan 的配额消耗。
 
 <p align="center">
   <a href="https://marketplace.visualstudio.com/items?itemName=Zheng404.ai-quota-dashboard">
@@ -20,9 +20,10 @@
 |------|------|
 | GLM Coding Plan | 配额进度（含新版 CREDIT_LIMIT 积分槽）、订阅摘要、重置卡/加油包、模型/工具详情、credit-usage 优先回落、峰谷提示、当日/近 7 天/近 30 天趋势 |
 | Kimi Membership | 会员等级徽章、5 小时频率限制、官网口径的本月总使用量（含 Kimi/Code 构成），以及 Extra Usage/加油包余额与月度限额 |
+| MiniMax M Plan | 5 小时窗口与周窗口的已用百分比与窗口重置时间；接口标记「无此限制」的窗口自动跳过；CN/Global 站点选择 |
 | 状态栏与仪表盘 | 状态栏显示配额和重置倒计时；侧边栏 Webview 提供服务管理与详情 |
 | 无缝刷新与错误保留 | 刷新期间保留旧卡片；缺少 Key 显示独立配置态，刷新失败时保留上次正常数据并明确标记过期 |
-| 安全配置与诊断 | 设置页仅回显 Key 掩码；GLM/Kimi 均可选择官方 CN/Global endpoint；全局设置提供字段级校验反馈 |
+| 安全配置与诊断 | 设置页仅回显 Key 掩码；GLM/Kimi/MiniMax 均可选择官方 CN/Global endpoint；全局设置提供字段级校验反馈 |
 | 配额预警 | 任一新鲜槽位达到阈值时显示 VSCode 警告，30 分钟冷却；缺 Key 或过期数据不触发预警 |
 | AFK 检测 | 长时间无编辑器活动后跳过自动轮询，恢复活动后继续 |
 | 本地历史 | 历史用量保存在 `globalState`，最多保留 30 天 |
@@ -39,10 +40,10 @@
 
 ### VSIX
 
-从 [GitHub Releases](https://github.com/Zheng404/ai_quota_dashboard_vscode/releases) 下载 `.vsix`。以下以 2.1.0 为例，在下载目录执行，或替换为实际文件路径：
+从 [GitHub Releases](https://github.com/Zheng404/ai_quota_dashboard_vscode/releases) 下载 `.vsix`。以下以 2.2.0 为例，在下载目录执行，或替换为实际文件路径：
 
 ```bash
-code --install-extension ai-quota-dashboard-2.1.0.vsix
+code --install-extension ai-quota-dashboard-2.2.0.vsix
 ```
 
 也可以在 VSCode 扩展面板选择「从 VSIX 安装」。
@@ -51,15 +52,16 @@ code --install-extension ai-quota-dashboard-2.1.0.vsix
 
 1. 安装扩展并打开活动栏中的「AI 配额」。
 2. 切换到「服务」标签，点击「添加服务」。
-3. 选择 GLM 或 Kimi，填写显示名称和 API Key，然后保存。GLM 与 Kimi 的「API 地址」均支持 CN/Global 下拉选择；历史自定义 endpoint 会作为「当前自定义」保留。
+3. 选择 GLM、Kimi 或 MiniMax，填写显示名称和 API Key，然后保存。三者的「API 地址」均支持 CN/Global 下拉选择；历史自定义 endpoint 会作为「当前自定义」保留。
 4. 返回「仪表盘」查看配额。尚未配置 Key 的服务会显示「去配置」，不会持续显示加载动画。
 
 | 服务 | 凭证 | 获取位置 |
 |------|------|----------|
 | GLM Coding Plan | Coding Plan 套餐 API Key，作为 Bearer Token 使用 | [个人编程套餐 → 套餐概览](https://bigmodel.cn/coding-plan/personal/overview)；标准 API Key 不消耗套餐额度 |
 | Kimi Membership | `sk-` 开头的 Kimi Code API Key | [Kimi Code 控制台](https://www.kimi.com/code/) |
+| MiniMax M Plan | M Plan 订阅 Key，作为 Bearer Token 使用 | [套餐管理](https://platform.minimax.cn/console/plan)；按量计费 API Key 无法查询套餐额度 |
 
-Kimi 仅接受 Code API Key。网页 Cookie、网页 JWT 等非 `sk-` 凭证不会被用于发起请求。
+Kimi 仅接受 Code API Key。网页 Cookie、网页 JWT 等非 `sk-` 凭证不会被用于发起请求。MiniMax 只使用订阅 Key：订阅 Key 与按量计费 API Key 不能混用，扩展不做前缀校验，误填会收到引导提示。
 
 API Key 保存在 VSCode Secret Storage，且只在 Extension Host 内读取和用于官方 API 请求；服务列表保存在 `globalState`。设置页只收到 `API_KEY_MASK` 掩码，不接收明文 Key：保持掩码不变会保留原 Key，清空后保存会删除 Key，输入新值会替换 Key。掩码只是显示标记，不是加密后的凭证，也不会写回 Secret Storage。
 
@@ -117,6 +119,17 @@ Kimi Provider 使用同一 API Key 并行请求 `GET /coding/v1/usages` 与 `GET
 
 **月度字段是可选的。** 只有接口返回有效 `limit_month_total` 时才显示月度槽位；`limit_month_code` 缺失或非法时只省略构成明细，不会伪造 0%。并非所有账号都会返回月度配额。所有窗口均缺失或无效时，卡片显示响应结构错误。
 
+### MiniMax 展示与响应兼容
+
+MiniMax Provider 只请求官方公开接口 `GET {origin}/backend/account/token_plan/remains_percent`（Bearer 订阅 Key），一次返回 5 小时窗口与周窗口。设置中的 endpoint 可选 `https://api.minimax.cn`（CN，默认）或 `https://api.minimax.io`（Global）；路径会被忽略，非官方 origin、非 HTTPS、非默认端口或非法 URL 均回退到 CN 默认站，不会把 Key 发往自定义第三方主机。国内与国际账号体系相互独立，Key 必须与所选站点同区。
+
+- `current_interval_used_percent` / `current_weekly_used_percent` 是**已用**百分比（形如 `"8%"` 的字符串，也接受纯数字），统一 clamp 到 0–100。社区旧接口的 `remaining_percent` / `usage_count` 是剩余语义，本扩展**不兼容**，避免把已用显示成剩余。
+- 只读取 `model_remains[]` 中 `model_name === "general"` 的额度池；缺失或无 general 时按响应结构错误提示，不展示空卡。
+- `*_status === 3`（无此限制，例如 Scale 档没有 5 小时窗口）跳过该槽位，不伪造 0%；`=== 2`（已用尽）保留槽位且不改写接口百分比。
+- `end_time` / `weekly_end_time` 已是 Unix 毫秒；非法或缺失时只省略重置时间。两个窗口都无限制时显示可读空态。
+- 接口只提供百分比，因此槽位不显示绝对用量；HTTP 200 也可能携带业务错误（`base_resp.status_code` 非 0），此时按错误提示而非配额展示。429 是速率限制，与套餐额度分开计算。
+- 积分包与重置卡只读提示：卡片底部常驻一行说明「额度用尽后由积分包承接；积分余额与重置卡需在 MiniMax Code 或控制台查看」，窗口额度用尽时该行改用醒目色。纯静态文案，不请求账户域接口。
+
 ## 常见问题与排障
 
 ### Kimi 提示 API Key 无效怎么办？
@@ -135,6 +148,10 @@ Kimi 仅接受 `sk-` 开头的 Kimi Code API Key，网页 Cookie、网页 JWT �
 
 请检查 GLM API Key 是否正确、网络能否访问 GLM 官方 API，然后点击刷新重试。
 
+### MiniMax 提示订阅 Key 无效或站点不匹配怎么办？
+
+请确认使用的是 M Plan 订阅 Key（[套餐管理](https://platform.minimax.cn/console/plan) 获取），按量计费 API Key 无法查询套餐额度；并确认国内 Key 搭配 `api.minimax.cn`、国际 Key 搭配 `api.minimax.io`。
+
 ### 「数据过期 · 刷新失败」是什么意思？
 
 表示本次刷新失败，卡片仍在展示上次成功获取的数据。请检查网络和 API Key 后重试，成功刷新后会更新数据并清除过期提示。
@@ -152,13 +169,14 @@ ai_quota_dashboard_vscode/
 │   │   ├── extension.ts          # 激活、v2 清理、命令、轮询、预警
 │   │   ├── core/                 # 类型、配置、HTTP、缓存、AFK、格式化
 │   │   ├── services/
-│   │   │   ├── registry.ts       # 仅注册 glm / kimi
+│   │   │   ├── registry.ts       # 注册 glm / kimi / minimax
 │   │   │   ├── glm/              # Provider、详情、状态栏、样式、设置
-│   │   │   └── kimi/             # Provider、状态栏、样式、设置
+│   │   │   ├── kimi/             # Provider、状态栏、样式、设置
+│   │   │   └── minimax/          # Provider、状态栏、样式、设置
 │   │   ├── storage/              # 30 天历史与 v2 一次性清理迁移
 │   │   ├── ui/                   # 状态栏调度与渲染接口
 │   │   ├── dashboard/            # Webview 宿主、消息路由与通用样式
-│   │   ├── webview/              # 前端 TS；卡片为 cards/glm.ts、kimi.ts
+│   │   ├── webview/              # 前端 TS；卡片为 cards/glm.ts、kimi.ts、minimax.ts
 │   │   └── commands/             # 清除历史命令
 │   ├── media/dashboard.js        # esbuild 生成的 Webview IIFE
 │   ├── out/extension.js          # esbuild 生成的扩展 CJS bundle
